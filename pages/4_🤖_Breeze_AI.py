@@ -67,20 +67,58 @@ def _condense_results_for_llm(results):
 
 
 def _call_briefing_api(condensed_text):
-    """Call Local Qwen with a tiny prompt to generate a 2-bullet executive briefing.
-    Total token cost: ~150 input + ~80 output = ~230 tokens per call.
+    """Generate a 2-bullet executive briefing.
+    On cloud: uses Gemini API. On local: uses Local Qwen.
+    Falls back gracefully if neither is available.
     """
-    from utils.local_llm import call_local_qwen
     prompt = (
         f"Data analysis results: {condensed_text}\n"
         f"Write exactly 2 concise executive bullet points summarizing the key findings. "
         f"Be professional and actionable. No intro, no greeting. Just 2 bullets."
     )
     
+    # Detect cloud environment
     try:
-        return call_local_qwen(prompt)
-    except Exception as e:
-        return f"⚠️ Local AI Error: {str(e)}"
+        from utils.cloud_detect import is_cloud
+        _on_cloud = is_cloud()
+    except ImportError:
+        _on_cloud = False
+    
+    if _on_cloud:
+        # Use Gemini API on cloud
+        try:
+            import requests
+            api_key = ""
+            try:
+                api_key = st.secrets.get("GEMINI_API_KEY", os.environ.get("GEMINI_API_KEY", ""))
+            except Exception:
+                api_key = os.environ.get("GEMINI_API_KEY", "")
+            
+            if not api_key:
+                return "⚠️ Gemini API key not configured. Add it in Streamlit Cloud Secrets."
+            
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={api_key}"
+            data = {"contents": [{"parts": [{"text": prompt}]}]}
+            resp = requests.post(url, headers={'Content-Type': 'application/json'}, json=data, timeout=30)
+            if resp.status_code == 200:
+                result = resp.json()
+                try:
+                    return result['candidates'][0]['content']['parts'][0]['text']
+                except (KeyError, IndexError):
+                    return "⚠️ Gemini returned an unexpected response format."
+            else:
+                return f"⚠️ Gemini API Error {resp.status_code}: {resp.text[:200]}"
+        except Exception as e:
+            return f"⚠️ Briefing generation failed: {str(e)}"
+    else:
+        # Use Local Qwen on local machine
+        try:
+            from utils.local_llm import call_local_qwen
+            return call_local_qwen(prompt)
+        except ImportError:
+            return "⚠️ Local Qwen not available. Install transformers and torch."
+        except Exception as e:
+            return f"⚠️ Local AI Error: {str(e)}"
 
 from utils.breeze_engine import (
     run_full_analysis, generate_summary, find_correlations,
@@ -231,13 +269,13 @@ with tab_ai:
                 <div style="font-family: 'Outfit', sans-serif; font-size: 1.2rem; font-weight: 700;
                             color: {t['text_primary']};">AI Executive Briefing</div>
                 <div style="font-size: 0.8rem; color: {t['text_secondary']};">
-                    All stats computed locally. A short summary is sent to the <strong>Local Qwen Model</strong> for a professional briefing.
+                    All stats computed locally. A short summary is sent to <strong>AI</strong> for a professional briefing.
                 </div>
             </div>
         </div>
         """, unsafe_allow_html=True)
 
-        briefing_btn = st.button("✨ Generate AI Executive Briefing (Local Qwen)", use_container_width=True, key="briefing_btn")
+        briefing_btn = st.button("✨ Generate AI Executive Briefing", use_container_width=True, key="briefing_btn")
 
         if briefing_btn:
             condensed = _condense_results_for_llm(results)
@@ -245,7 +283,7 @@ with tab_ai:
                 st.warning("No analysis results available to summarize.")
             else:
                 # Show what's actually being sent to the LLM
-                with st.expander("🔍 Data sent to Local Qwen (tiny context)", expanded=False):
+                with st.expander("🔍 Data sent to AI (tiny context)", expanded=False):
                     st.code(condensed, language="text")
                     st.caption(f"~{len(condensed.split())} words sent (vs hundreds for full schema)")
 

@@ -40,18 +40,36 @@ except ImportError:
     HAS_PSUTIL = False
 
 # ══════════════════════════════════════════════════════
-# Paths
+# Paths (cloud-safe)
 # ══════════════════════════════════════════════════════
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-CRASH_DUMP_DIR = PROJECT_ROOT / "crash_dump"
-CACHE_DIR = CRASH_DUMP_DIR / ".cache"
-CPP_BUILD_DIR = CRASH_DUMP_DIR / ".build"
+
+try:
+    from utils.cloud_detect import is_cloud, get_tmp_dir as _get_tmp
+except ImportError:
+    is_cloud = lambda: False
+    _get_tmp = lambda subdir="": str(PROJECT_ROOT / subdir)
+
+if is_cloud():
+    import tempfile
+    _base = Path(tempfile.gettempdir()) / "autoanalytics"
+    CRASH_DUMP_DIR = _base / "crash_dump"
+    CACHE_DIR = _base / ".cache"
+    CPP_BUILD_DIR = _base / ".build"
+else:
+    CRASH_DUMP_DIR = PROJECT_ROOT / "crash_dump"
+    CACHE_DIR = CRASH_DUMP_DIR / ".cache"
+    CPP_BUILD_DIR = CRASH_DUMP_DIR / ".build"
+
 LOG_FILE = CRASH_DUMP_DIR / "guardian.log"
 HEARTBEAT_FILE = CRASH_DUMP_DIR / ".heartbeat"
 
-for d in [CRASH_DUMP_DIR, CACHE_DIR, CPP_BUILD_DIR]:
-    d.mkdir(parents=True, exist_ok=True)
+try:
+    for d in [CRASH_DUMP_DIR, CACHE_DIR, CPP_BUILD_DIR]:
+        d.mkdir(parents=True, exist_ok=True)
+except (OSError, PermissionError):
+    pass  # Cloud filesystem may be read-only — fallbacks handle this
 
 # ══════════════════════════════════════════════════════
 # Logger
@@ -59,9 +77,12 @@ for d in [CRASH_DUMP_DIR, CACHE_DIR, CPP_BUILD_DIR]:
 
 logger = logging.getLogger("CacheGuardian")
 logger.setLevel(logging.DEBUG)
-_fh = logging.FileHandler(str(LOG_FILE), encoding="utf-8")
-_fh.setFormatter(logging.Formatter("%(asctime)s | %(levelname)-7s | %(message)s"))
-logger.addHandler(_fh)
+try:
+    _fh = logging.FileHandler(str(LOG_FILE), encoding="utf-8")
+    _fh.setFormatter(logging.Formatter("%(asctime)s | %(levelname)-7s | %(message)s"))
+    logger.addHandler(_fh)
+except (OSError, PermissionError):
+    pass  # Can't write log file on cloud — logging to stderr only
 
 # ══════════════════════════════════════════════════════
 # Embedded C++ Source — High-Performance Cache Engine

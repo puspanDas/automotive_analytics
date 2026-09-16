@@ -23,6 +23,7 @@ from utils.session_manager import (
     save_project_to_disk, load_project_from_disk, export_project_bytes,
     load_project_from_bytes, list_saved_projects, delete_saved_project,
     get_last_saved_session, auto_save_snapshot, track_change, is_dirty, clear_dirty,
+    is_cloud_env,
 )
 
 # ── Page Configuration ──
@@ -323,15 +324,16 @@ with st.sidebar:
             </div>
             """, unsafe_allow_html=True)
 
-        # Quick Save to local disk
-        if st.button(f"💾 Save Project", use_container_width=True, type="primary", key="sidebar_save_proj"):
-            project_name = st.session_state.get('dataset_name', 'project') or 'project'
-            success, result = save_project_to_disk(project_name)
-            if success:
-                st.success(f"✅ Saved: {project_name}")
-                st.rerun()
-            else:
-                st.error(f"❌ Save failed: {result}")
+        # Quick Save to local disk (hidden on cloud — filesystem is ephemeral)
+        if not is_cloud_env():
+            if st.button(f"💾 Save Project", use_container_width=True, type="primary", key="sidebar_save_proj"):
+                project_name = st.session_state.get('dataset_name', 'project') or 'project'
+                success, result = save_project_to_disk(project_name)
+                if success:
+                    st.success(f"✅ Saved: {project_name}")
+                    st.rerun()
+                else:
+                    st.error(f"❌ Save failed: {result}")
 
         # Download .aaproj for portability
         project_name = st.session_state.get('dataset_name', 'project') or 'project'
@@ -384,8 +386,8 @@ with st.sidebar:
         else:
             st.error("❌ Failed to load project file. It may be corrupted.")
 
-    # Auto-save hidden trigger (for JS visibility-change hook)
-    if st.session_state.df is not None:
+    # Auto-save hidden trigger (for JS visibility-change hook) — local only
+    if st.session_state.df is not None and not is_cloud_env():
         _auto_save_placeholder = st.empty()
         if _auto_save_placeholder.button("auto-save", key="auto-save-trigger",
                                           type="secondary", use_container_width=True):
@@ -431,8 +433,8 @@ st.markdown(f"""
 # RESUME LAST SESSION & SAVED PROJECTS HUB
 # ══════════════════════════════════════════════════════
 
-if st.session_state.df is None:
-    # Check for auto-saved session
+if st.session_state.df is None and not is_cloud_env():
+    # Check for auto-saved session (local only — cloud filesystem is ephemeral)
     last_session = get_last_saved_session()
     saved_projects = list_saved_projects()
 

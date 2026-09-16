@@ -6,6 +6,8 @@ Provides full session persistence to local disk:
 - Auto-save emergency snapshots
 - Dirty-flag tracking for unsaved changes
 - Listing, deleting, and resuming saved projects
+
+Cloud-safe: Uses /tmp/ on Streamlit Cloud where the project root is read-only.
 """
 
 import os
@@ -22,13 +24,43 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.feather as feather
 
+try:
+    from utils.cloud_detect import is_cloud, get_tmp_dir
+except ImportError:
+    is_cloud = lambda: False
+    get_tmp_dir = lambda subdir="": os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), subdir)
+
 logger = logging.getLogger("SessionManager")
 
-# ── Paths ──────────────────────────────────────────────
+# ── Paths (cloud-aware) ────────────────────────────────
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _get_saved_projects_dir():
+    if is_cloud():
+        return get_tmp_dir("saved_projects")
+    return os.path.join(PROJECT_ROOT, "saved_projects")
+
+
+def _get_cache_dir():
+    if is_cloud():
+        return get_tmp_dir(".cache")
+    return os.path.join(PROJECT_ROOT, ".cache")
+
+
+def _get_autosave_file():
+    return os.path.join(_get_cache_dir(), "last_session.aaproj")
+
+
+# Legacy module-level constants (for backward compatibility with app.py imports)
 SAVED_PROJECTS_DIR = os.path.join(PROJECT_ROOT, "saved_projects")
 CACHE_DIR = os.path.join(PROJECT_ROOT, ".cache")
 AUTOSAVE_FILE = os.path.join(CACHE_DIR, "last_session.aaproj")
+
+
+def is_cloud_env() -> bool:
+    """Public helper for UI code to check if we're running on cloud."""
+    return is_cloud()
 
 # Session state keys that hold serialisable config / metadata
 _CONFIG_KEYS = [
@@ -254,14 +286,17 @@ def save_project_to_disk(project_name: str, is_autosave: bool = False) -> tuple:
     """
     Save the current session to saved_projects/<project_name>.aaproj.
     Returns a tuple (success: bool, filepath_or_error: str).
+    Uses cloud-aware paths.
     """
     if is_autosave:
-        _ensure_dir(CACHE_DIR)
-        filepath = AUTOSAVE_FILE
+        cache_dir = _get_cache_dir()
+        _ensure_dir(cache_dir)
+        filepath = os.path.join(cache_dir, "last_session.aaproj")
     else:
-        _ensure_dir(SAVED_PROJECTS_DIR)
+        saved_dir = _get_saved_projects_dir()
+        _ensure_dir(saved_dir)
         safe_name = _sanitize_project_name(project_name)
-        filepath = os.path.join(SAVED_PROJECTS_DIR, f"{safe_name}.aaproj")
+        filepath = os.path.join(saved_dir, f"{safe_name}.aaproj")
 
     try:
         archive = _package_session_state()
@@ -274,6 +309,9 @@ def save_project_to_disk(project_name: str, is_autosave: bool = False) -> tuple:
         logger.info(f"Project saved: {filepath} ({len(archive) / 1024:.1f} KB)")
         return True, filepath
 
+    except (OSError, PermissionError) as e:
+        logger.warning(f"Disk save failed (read-only filesystem?): {e}")
+        return False, f"Disk save unavailable on cloud. Use Download .aaproj instead."
     except Exception as e:
         logger.error(f"Failed to save project '{project_name}': {e}")
         return False, str(e)
@@ -290,16 +328,20 @@ def load_project_from_disk(filepath_or_name: str) -> bool:
         filepath = filepath_or_name
     else:
         safe_name = _sanitize_project_name(filepath_or_name)
-        filepath = os.path.join(SAVED_PROJECTS_DIR, f"{safe_name}.aaproj")
+        saved_dir = _get_saved_projects_dir()
+        filepath = os.path.join(saved_dir, f"{safe_name}.aaproj")
 
     if not os.path.exists(filepath):
         logger.error(f"Project file not found: {filepath}")
         return False
 
-    with open(filepath, 'rb') as f:
-        archive_bytes = f.read()
-
-    return _restore_session_state(archive_bytes)
+    try:
+        with open(filepath, 'rb') as f:
+            archive_bytes = f.read()
+        return _restore_session_state(archive_bytes)
+    except (OSError, PermissionError) as e:
+        logger.warning(f"Could not read project file: {e}")
+        return False
 
 
 # ═══════════════════════════════════════════════════════
@@ -359,14 +401,24 @@ def list_saved_projects() -> list:
     List all saved projects with metadata.
     Returns a list of dicts: {name, filepath, saved_at, rows, columns, dataset_name, file_size_kb}.
     """
-    _ensure_dir(SAVED_PROJECTS_DIR)
+    saved_dir = _get_saved_projects_dir()
+    try:
+        _ensure_dir(saved_dir)
+    except OSError:
+        return []
+
     projects = []
 
-    for fname in os.listdir(SAVED_PROJECTS_DIR):
+    try:
+        dir_contents = os.listdir(saved_dir)
+    except (OSError, PermissionError):
+        return []
+
+    for fname in dir_contents:
         if not fname.endswith('.aaproj'):
             continue
 
-        filepath = os.path.join(SAVED_PROJECTS_DIR, fname)
+        filepath = os.path.join(saved_dir, fname)
         project_info = {
             "name": fname.replace('.aaproj', ''),
             "filepath": filepath,
@@ -407,11 +459,15 @@ def list_saved_projects() -> list:
 def delete_saved_project(project_name: str) -> bool:
     """Delete a saved project from disk."""
     safe_name = _sanitize_project_name(project_name)
-    filepath = os.path.join(SAVED_PROJECTS_DIR, f"{safe_name}.aaproj")
-    if os.path.exists(filepath):
-        os.remove(filepath)
-        logger.info(f"Project deleted: {filepath}")
-        return True
+    saved_dir = _get_saved_projects_dir()
+    filepath = os.path.join(saved_dir, f"{safe_name}.aaproj")
+    try:
+        if os.path.exists(filepath):
+            os.remove(filepath)
+            logger.info(f"Project deleted: {filepath}")
+            return True
+    except (OSError, PermissionError):
+        logger.warning(f"Could not delete project: {filepath}")
     return False
 
 
@@ -420,15 +476,16 @@ def get_last_saved_session() -> Optional[dict]:
     Return metadata of the most recent auto-saved session (if any).
     Returns None if no auto-save exists.
     """
-    if not os.path.exists(AUTOSAVE_FILE):
+    autosave_file = _get_autosave_file()
+    if not os.path.exists(autosave_file):
         return None
 
     try:
-        with zipfile.ZipFile(AUTOSAVE_FILE, 'r') as zf:
+        with zipfile.ZipFile(autosave_file, 'r') as zf:
             if "meta.json" in zf.namelist():
                 meta = json.loads(zf.read("meta.json"))
-                meta["filepath"] = AUTOSAVE_FILE
-                meta["file_size_kb"] = round(os.path.getsize(AUTOSAVE_FILE) / 1024, 1)
+                meta["filepath"] = autosave_file
+                meta["file_size_kb"] = round(os.path.getsize(autosave_file) / 1024, 1)
                 return meta
     except Exception:
         pass
@@ -437,6 +494,9 @@ def get_last_saved_session() -> Optional[dict]:
 
 def auto_save_snapshot():
     """Write an emergency auto-save snapshot to .cache/last_session.aaproj."""
-    success, result = save_project_to_disk("__autosave__", is_autosave=True)
-    if not success:
-        logger.warning(f"Auto-save failed: {result}")
+    try:
+        success, result = save_project_to_disk("__autosave__", is_autosave=True)
+        if not success:
+            logger.warning(f"Auto-save failed: {result}")
+    except Exception as e:
+        logger.warning(f"Auto-save skipped: {e}")

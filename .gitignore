@@ -25,7 +25,9 @@ Thumbs.db
 
 # Cache
 .cache/
-.streamlit/
+
+# Streamlit secrets (API keys — NEVER commit)
+.streamlit/secrets.toml
 
 # Crash dumps
 crash_dump/

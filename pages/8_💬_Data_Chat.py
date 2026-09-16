@@ -43,7 +43,19 @@ with st.sidebar:
     render_sidebar_brand()
     st.markdown("---")
     st.markdown(f'### {icon("brain", t["accent_primary"], 18)} LLM Configuration', unsafe_allow_html=True)
-    model_mode = st.radio("Select Engine:", ["Gemini", "Local (Qwen)"], key="chat_engine_radio")
+    
+    # Detect cloud environment — Local Qwen is unavailable on cloud
+    try:
+        from utils.cloud_detect import is_cloud
+        _on_cloud = is_cloud()
+    except ImportError:
+        _on_cloud = False
+    
+    if _on_cloud:
+        model_mode = "Gemini"
+        st.info("☁️ Running on Streamlit Cloud — using Gemini API.")
+    else:
+        model_mode = st.radio("Select Engine:", ["Gemini", "Local (Qwen)"], key="chat_engine_radio")
     
     api_key = ""
     
@@ -55,7 +67,7 @@ with st.sidebar:
             
         if not api_key:
             st.error("⚠️ Gemini API Key not configured!")
-            st.info("Add `GEMINI_API_KEY = 'your_key'` to `.streamlit/secrets.toml`.")
+            st.info("Add `GEMINI_API_KEY = 'your_key'` to `.streamlit/secrets.toml` or Streamlit Cloud Secrets.")
         else:
             st.success("✅ Secure Gemini API connection established.")
     else:
