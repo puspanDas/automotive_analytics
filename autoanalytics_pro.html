@@ -1,0 +1,876 @@
+<!DOCTYPE html>
+<html lang="en" class="scroll-smooth">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AutoAnalytics Pro | Automotive Data Toolkit</title>
+    
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    
+    <!-- FontAwesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                    colors: {
+                        dark: {
+                            bg: '#0B1120',
+                            card: '#111827',
+                            border: '#1F2937',
+                        },
+                        brand: {
+                            400: '#60A5FA', // Blue 400
+                            500: '#3B82F6', // Blue 500
+                            600: '#2563EB', // Blue 600
+                        },
+                        accent: {
+                            success: '#10B981',
+                            warning: '#F59E0B',
+                            purple: '#8B5CF6'
+                        }
+                    },
+                    animation: {
+                        'fade-in': 'fadeIn 0.6s ease-out forwards',
+                        'slide-up': 'slideUp 0.8s ease-out forwards',
+                        'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+                    },
+                    keyframes: {
+                        fadeIn: {
+                            '0%': { opacity: '0' },
+                            '100%': { opacity: '1' },
+                        },
+                        slideUp: {
+                            '0%': { opacity: '0', transform: 'translateY(20px)' },
+                            '100%': { opacity: '1', transform: 'translateY(0)' },
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        body {
+            background-color: #0B1120;
+            color: #F8FAFC;
+            overflow-x: hidden;
+        }
+        
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #0B1120; }
+        ::-webkit-scrollbar-thumb { background: #1F2937; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #374151; }
+
+        .glass-panel {
+            background: rgba(17, 24, 39, 0.6);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+        }
+        
+        .gradient-text {
+            background: linear-gradient(to right, #60A5FA, #A78BFA);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .btn-hover-effect { transition: all 0.2s ease; }
+        .btn-hover-effect:hover { transform: translateY(-2px); box-shadow: 0 10px 15px -3px rgba(59, 130, 246, 0.25); }
+        .btn-hover-effect:active { transform: translateY(0); }
+
+        .feature-card {
+            transition: all 0.3s ease;
+        }
+        .feature-card:hover {
+            transform: translateY(-5px);
+            border-color: rgba(96, 165, 250, 0.3);
+            background: rgba(31, 41, 55, 0.8);
+        }
+
+        /* File drop zone styling */
+        .drop-zone {
+            border: 2px dashed #374151;
+            transition: all 0.3s ease;
+        }
+        .drop-zone.dragover {
+            border-color: #60A5FA;
+            background: rgba(59, 130, 246, 0.1);
+        }
+
+        /* Toast notification */
+        #toast {
+            visibility: hidden;
+            min-width: 250px;
+            background-color: #10B981;
+            color: #fff;
+            text-align: center;
+            border-radius: 8px;
+            padding: 16px;
+            position: fixed;
+            z-index: 100;
+            left: 50%;
+            bottom: 30px;
+            transform: translateX(-50%);
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.3);
+            opacity: 0;
+            transition: opacity 0.5s, bottom 0.5s, visibility 0.5s;
+        }
+        #toast.show {
+            visibility: visible;
+            opacity: 1;
+            bottom: 50px;
+        }
+    </style>
+</head>
+<body class="antialiased selection:bg-brand-500 selection:text-white flex flex-col min-h-screen">
+
+    <!-- Toast Notification -->
+    <div id="toast"><i class="fa-solid fa-circle-check mr-2"></i> <span id="toastMsg">Data loaded successfully!</span></div>
+
+    <!-- Navbar -->
+    <nav id="navbar" class="fixed w-full z-40 transition-all duration-300 py-4 px-6 md:px-12 bg-dark-bg/80 backdrop-blur-md border-b border-white/5">
+        <div class="max-w-7xl mx-auto flex justify-between items-center">
+            <div class="flex items-center gap-3 cursor-pointer" onclick="window.scrollTo(0,0)">
+                <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-brand-400 to-accent-purple flex items-center justify-center shadow-lg shadow-brand-500/20">
+                    <i class="fa-solid fa-car text-white text-lg"></i>
+                </div>
+                <div>
+                    <h1 class="text-xl font-bold tracking-tight leading-none">AutoAnalytics <span class="text-brand-400">Pro</span></h1>
+                    <span class="text-[10px] text-slate-400 uppercase font-semibold tracking-wider">Data Toolkit</span>
+                </div>
+            </div>
+            
+            <div class="hidden md:flex items-center gap-8 text-sm font-medium text-slate-300">
+                <a href="#uploader" class="hover:text-brand-400 transition-colors">Load Data</a>
+                <a href="#features" class="hover:text-brand-400 transition-colors">Platform Features</a>
+                <a href="#dashboard-demo" class="hover:text-brand-400 transition-colors">Interactive Demo</a>
+            </div>
+
+            <div class="flex items-center gap-4">
+                <button onclick="document.getElementById('uploader').scrollIntoView()" class="btn-hover-effect bg-brand-500 hover:bg-brand-400 text-white text-sm font-semibold py-2 px-6 rounded-full shadow-lg">
+                    Get Started
+                </button>
+            </div>
+        </div>
+    </nav>
+
+    <main class="flex-grow pt-24">
+        
+        <section class="relative py-16 md:py-24 overflow-hidden">
+            <!-- Background glow -->
+            <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-4xl h-[400px] bg-brand-600/10 rounded-full blur-[120px] pointer-events-none -z-10"></div>
+            
+            <div class="max-w-4xl mx-auto px-6 text-center animate-slide-up">
+                <div class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full glass-panel text-xs font-medium text-brand-400 mb-6 border border-brand-500/30">
+                    <i class="fa-solid fa-sparkles text-accent-warning"></i> Powered by Breeze AI Intelligence
+                </div>
+                <h2 class="text-4xl md:text-5xl lg:text-6xl font-extrabold tracking-tight leading-tight mb-6">
+                    The All-In-One <br />
+                    <span class="gradient-text">Automotive Data Platform</span>
+                </h2>
+                <p class="text-slate-400 text-lg md:text-xl mb-10 max-w-2xl mx-auto leading-relaxed">
+                    Analyze any vehicle dataset effortlessly — from EV battery health to fleet emissions, with one-click insights, smart cleaning, and predictive modeling.
+                </p>
+                <div class="flex flex-col sm:flex-row gap-4 justify-center">
+                    <button onclick="document.getElementById('uploader').scrollIntoView()" class="btn-hover-effect bg-white text-dark-bg font-bold py-3 px-8 rounded-full shadow-[0_0_20px_rgba(255,255,255,0.15)] flex items-center justify-center gap-2">
+                        Upload Dataset <i class="fa-solid fa-arrow-up-from-bracket"></i>
+                    </button>
+                    <button onclick="document.getElementById('features').scrollIntoView()" class="btn-hover-effect glass-panel hover:bg-white/5 text-white font-semibold py-3 px-8 rounded-full flex items-center justify-center gap-2 border border-white/10">
+                        Explore Features
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <section id="uploader" class="py-12 relative z-10">
+            <div class="max-w-6xl mx-auto px-6">
+                <div class="grid lg:grid-cols-5 gap-8">
+                    
+                    <!-- Left: Upload Box -->
+                    <div class="lg:col-span-2 glass-panel p-6 rounded-2xl flex flex-col h-full">
+                        <h3 class="text-lg font-bold mb-4 flex items-center gap-2">
+                            <i class="fa-solid fa-file-arrow-up text-brand-400"></i> Load Your Data
+                        </h3>
+                        <p class="text-sm text-slate-400 mb-4">Upload CSV, JSON, or Excel. We'll auto-detect automotive columns.</p>
+                        
+                        <div id="dropZone" class="drop-zone flex-grow rounded-xl flex flex-col items-center justify-center p-8 cursor-pointer relative group bg-dark-card/50">
+                            <input type="file" id="fileInput" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" accept=".csv,.json,.xlsx" onchange="handleFileUpload(this)">
+                            <div class="w-16 h-16 rounded-full bg-dark-bg flex items-center justify-center mb-4 group-hover:scale-110 transition-transform shadow-lg border border-white/5">
+                                <i class="fa-solid fa-cloud-arrow-up text-2xl text-slate-300 group-hover:text-brand-400 transition-colors"></i>
+                            </div>
+                            <span class="font-semibold text-slate-200 mb-1">Click or drag file to upload</span>
+                            <span class="text-xs text-slate-500">Max file size 500MB</span>
+                        </div>
+                    </div>
+
+                    <!-- Right: Sample Datasets -->
+                    <div class="lg:col-span-3 glass-panel p-6 rounded-2xl">
+                        <h3 class="text-lg font-bold mb-4 flex items-center gap-2">
+                            <i class="fa-solid fa-flask text-accent-purple"></i> Or Try a Sample Dataset
+                        </h3>
+                        <div class="space-y-3">
+                            <!-- Sample 1 -->
+                            <div class="bg-dark-card/60 hover:bg-dark-card border border-white/5 hover:border-brand-500/30 p-4 rounded-xl flex items-center justify-between transition-all group">
+                                <div class="flex items-start gap-3">
+                                    <div class="w-10 h-10 rounded-lg bg-green-500/10 flex items-center justify-center text-green-400 shrink-0">
+                                        <i class="fa-solid fa-battery-full"></i>
+                                    </div>
+                                    <div>
+                                        <h4 class="font-semibold text-slate-200">EV Battery Health Telemetry</h4>
+                                        <p class="text-xs text-slate-400 mt-1">Contains voltage, temperature, SoC, and degradation metrics for 5,000 EVs.</p>
+                                    </div>
+                                </div>
+                                <button onclick="simulateLoading('EV Battery Health Telemetry')" class="px-4 py-2 bg-brand-500/10 hover:bg-brand-500 text-brand-400 hover:text-white text-sm font-medium rounded-lg transition-colors shrink-0">
+                                    Load Data
+                                </button>
+                            </div>
+
+                            <!-- Sample 2 -->
+                            <div class="bg-dark-card/60 hover:bg-dark-card border border-white/5 hover:border-brand-500/30 p-4 rounded-xl flex items-center justify-between transition-all group">
+                                <div class="flex items-start gap-3">
+                                    <div class="w-10 h-10 rounded-lg bg-blue-500/10 flex items-center justify-center text-blue-400 shrink-0">
+                                        <i class="fa-solid fa-truck-fast"></i>
+                                    </div>
+                                    <div>
+                                        <h4 class="font-semibold text-slate-200">Commercial Fleet Operations</h4>
+                                        <p class="text-xs text-slate-400 mt-1">Routing, fuel efficiency (MPG), idle times, and driver safety scores.</p>
+                                    </div>
+                                </div>
+                                <button onclick="simulateLoading('Commercial Fleet Operations')" class="px-4 py-2 bg-brand-500/10 hover:bg-brand-500 text-brand-400 hover:text-white text-sm font-medium rounded-lg transition-colors shrink-0">
+                                    Load Data
+                                </button>
+                            </div>
+
+                            <!-- Sample 3 -->
+                            <div class="bg-dark-card/60 hover:bg-dark-card border border-white/5 hover:border-brand-500/30 p-4 rounded-xl flex items-center justify-between transition-all group">
+                                <div class="flex items-start gap-3">
+                                    <div class="w-10 h-10 rounded-lg bg-red-500/10 flex items-center justify-center text-red-400 shrink-0">
+                                        <i class="fa-solid fa-triangle-exclamation"></i>
+                                    </div>
+                                    <div>
+                                        <h4 class="font-semibold text-slate-200">Messy Automotive Data (To Clean)</h4>
+                                        <p class="text-xs text-slate-400 mt-1">Intentional missing values, outliers, and formatting errors for testing the Fixer tool.</p>
+                                    </div>
+                                </div>
+                                <button onclick="simulateLoading('Messy Training Dataset')" class="px-4 py-2 bg-brand-500/10 hover:bg-brand-500 text-brand-400 hover:text-white text-sm font-medium rounded-lg transition-colors shrink-0">
+                                    Load Data
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <div id="loadingOverlay" class="hidden fixed inset-0 z-50 bg-dark-bg/90 backdrop-blur-sm flex-col items-center justify-center">
+            <i class="fa-solid fa-circle-notch fa-spin text-5xl text-brand-500 mb-4"></i>
+            <h2 class="text-xl font-bold text-white mb-2">Analyzing Dataset...</h2>
+            <p class="text-slate-400" id="loadingText">Detecting automotive columns and generating profile...</p>
+        </div>
+
+        <section id="activeDatasetSection" class="hidden py-12 border-t border-white/5 bg-gradient-to-b from-dark-card to-dark-bg">
+            <div class="max-w-7xl mx-auto px-6 md:px-12">
+                
+                <div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 gap-4">
+                    <div>
+                        <div class="flex items-center gap-2 mb-2">
+                            <span class="px-2.5 py-1 rounded-md bg-accent-success/20 text-accent-success text-xs font-bold border border-accent-success/30 flex items-center gap-1">
+                                <i class="fa-solid fa-check-circle"></i> Data Active
+                            </span>
+                            <span class="px-2.5 py-1 rounded-md bg-brand-500/20 text-brand-400 text-xs font-bold border border-brand-500/30 flex items-center gap-1">
+                                <i class="fa-solid fa-car"></i> Automotive Detected
+                            </span>
+                        </div>
+                        <h2 class="text-2xl font-bold text-white flex items-center gap-2">
+                            <i class="fa-solid fa-table text-slate-500 text-xl"></i>
+                            <span id="activeDatasetName">Sample Dataset</span>
+                        </h2>
+                    </div>
+                    <button onclick="clearDataset()" class="px-4 py-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-lg text-sm font-medium transition-colors flex items-center gap-2">
+                        <i class="fa-solid fa-trash-can"></i> Clear Dataset
+                    </button>
+                </div>
+
+                <!-- Stats Grid -->
+                <div class="grid grid-cols-2 md:grid-cols-5 gap-4 mb-8">
+                    <div class="glass-panel p-4 rounded-xl border-t-2 border-t-brand-500">
+                        <p class="text-xs text-slate-400 mb-1 font-medium">Total Rows</p>
+                        <p class="text-2xl font-bold" id="statRows">24,592</p>
+                    </div>
+                    <div class="glass-panel p-4 rounded-xl border-t-2 border-t-accent-purple">
+                        <p class="text-xs text-slate-400 mb-1 font-medium">Columns</p>
+                        <p class="text-2xl font-bold" id="statCols">18</p>
+                    </div>
+                    <div class="glass-panel p-4 rounded-xl border-t-2 border-t-slate-500">
+                        <p class="text-xs text-slate-400 mb-1 font-medium">Numeric Cols</p>
+                        <p class="text-2xl font-bold" id="statNum">12</p>
+                    </div>
+                    <div class="glass-panel p-4 rounded-xl border-t-2 border-t-slate-500">
+                        <p class="text-xs text-slate-400 mb-1 font-medium">Categorical Cols</p>
+                        <p class="text-2xl font-bold" id="statCat">6</p>
+                    </div>
+                    <div class="glass-panel p-4 rounded-xl border-t-2 border-t-accent-success relative overflow-hidden">
+                        <div class="absolute right-0 bottom-0 opacity-10 text-4xl"><i class="fa-solid fa-percent"></i></div>
+                        <p class="text-xs text-slate-400 mb-1 font-medium">Data Completeness</p>
+                        <p class="text-2xl font-bold text-accent-success" id="statComp">98.4%</p>
+                    </div>
+                </div>
+
+                <!-- Data Preview Table -->
+                <div class="glass-panel rounded-xl overflow-hidden mb-12">
+                    <div class="bg-dark-card/80 px-4 py-3 border-b border-white/5 flex items-center justify-between">
+                        <h3 class="font-semibold text-sm flex items-center gap-2"><i class="fa-solid fa-eye text-brand-400"></i> Data Preview (Top 5 rows)</h3>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-sm text-slate-300">
+                            <thead class="bg-dark-bg/50 text-xs uppercase text-slate-400">
+                                <tr>
+                                    <th class="px-4 py-3 font-medium">Vehicle_ID</th>
+                                    <th class="px-4 py-3 font-medium">Make_Model</th>
+                                    <th class="px-4 py-3 font-medium text-right">Battery_Health_%</th>
+                                    <th class="px-4 py-3 font-medium text-right">Odometer_Mi</th>
+                                    <th class="px-4 py-3 font-medium text-right">Avg_MPGe</th>
+                                    <th class="px-4 py-3 font-medium">Status</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-white/5" id="tableBody">
+                                <!-- Populated by JS -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <h3 class="text-xl font-bold mb-6 flex items-center gap-2">
+                    <i class="fa-solid fa-rocket text-accent-warning"></i> Quick Actions — One Click Away
+                </h3>
+                <div class="grid md:grid-cols-2 lg:grid-cols-5 gap-4">
+                    <!-- Nav Card 1 -->
+                    <div onclick="scrollToSection('dashboard-demo')" class="feature-card glass-panel p-5 rounded-xl cursor-pointer flex flex-col h-full border-t border-t-white/10 hover:border-t-brand-400">
+                        <div class="w-10 h-10 rounded-lg bg-blue-500/20 text-blue-400 flex items-center justify-center text-lg mb-4">
+                            <i class="fa-solid fa-chart-pie"></i>
+                        </div>
+                        <h4 class="font-bold mb-2">Dashboard Builder</h4>
+                        <p class="text-xs text-slate-400 mb-4 flex-grow">Create Power BI-style interactive charts and KPI dashboards.</p>
+                        <span class="text-xs text-brand-400 font-semibold group-hover:text-brand-300">Open Dashboard &rarr;</span>
+                    </div>
+                    <!-- Nav Card 2 -->
+                    <div onclick="showToast('Explorer module opened!')" class="feature-card glass-panel p-5 rounded-xl cursor-pointer flex flex-col h-full border-t border-t-white/10 hover:border-t-green-400">
+                        <div class="w-10 h-10 rounded-lg bg-green-500/20 text-green-400 flex items-center justify-center text-lg mb-4">
+                            <i class="fa-solid fa-magnifying-glass-chart"></i>
+                        </div>
+                        <h4 class="font-bold mb-2">Data Explorer</h4>
+                        <p class="text-xs text-slate-400 mb-4 flex-grow">Filter, profile, and clean your data with one-click tools.</p>
+                        <span class="text-xs text-green-400 font-semibold group-hover:text-green-300">Open Explorer &rarr;</span>
+                    </div>
+                    <!-- Nav Card 3 -->
+                    <div onclick="scrollToSection('dashboard-demo')" class="feature-card glass-panel p-5 rounded-xl cursor-pointer flex flex-col h-full border-t border-t-white/10 hover:border-t-red-400 ring-1 ring-brand-500/30">
+                        <div class="w-10 h-10 rounded-lg bg-red-500/20 text-red-400 flex items-center justify-center text-lg mb-4">
+                            <i class="fa-solid fa-flag-checkered"></i>
+                        </div>
+                        <h4 class="font-bold mb-2">Vehicle Analytics</h4>
+                        <p class="text-xs text-slate-400 mb-4 flex-grow">Specialized automotive analysis — fuel, battery, emissions.</p>
+                        <span class="text-xs text-red-400 font-semibold group-hover:text-red-300">Open Analytics &rarr;</span>
+                    </div>
+                    <!-- Nav Card 4 -->
+                    <div onclick="showToast('Breeze AI processing started...')" class="feature-card glass-panel p-5 rounded-xl cursor-pointer flex flex-col h-full border-t border-t-white/10 hover:border-t-purple-400">
+                        <div class="w-10 h-10 rounded-lg bg-purple-500/20 text-purple-400 flex items-center justify-center text-lg mb-4">
+                            <i class="fa-solid fa-brain"></i>
+                        </div>
+                        <h4 class="font-bold mb-2">Breeze AI</h4>
+                        <p class="text-xs text-slate-400 mb-4 flex-grow">Automated insights, anomaly detection, and smart suggestions.</p>
+                        <span class="text-xs text-purple-400 font-semibold group-hover:text-purple-300">Run AI Analysis &rarr;</span>
+                    </div>
+                    <!-- Nav Card 5 -->
+                    <div onclick="showToast('Data Fixer routine initiated.')" class="feature-card glass-panel p-5 rounded-xl cursor-pointer flex flex-col h-full border-t border-t-white/10 hover:border-t-orange-400">
+                        <div class="w-10 h-10 rounded-lg bg-orange-500/20 text-orange-400 flex items-center justify-center text-lg mb-4">
+                            <i class="fa-solid fa-wrench"></i>
+                        </div>
+                        <h4 class="font-bold mb-2">Smart Fixer</h4>
+                        <p class="text-xs text-slate-400 mb-4 flex-grow">Fix severely broken datasets, wrong delimiters, and types.</p>
+                        <span class="text-xs text-orange-400 font-semibold group-hover:text-orange-300">Fix Data &rarr;</span>
+                    </div>
+                </div>
+
+            </div>
+        </section>
+
+        <section id="features" class="py-20 bg-dark-bg border-t border-white/5">
+            <div class="max-w-7xl mx-auto px-6 md:px-12">
+                <div class="text-center mb-16">
+                    <h2 class="text-3xl md:text-4xl font-bold mb-4">Platform Capabilities</h2>
+                    <p class="text-slate-400 max-w-2xl mx-auto">Everything you need to turn raw automotive telemetry into actionable intelligence, without writing a single line of SQL or Python.</p>
+                </div>
+
+                <div class="grid md:grid-cols-2 gap-8">
+                    <!-- Feature 1 -->
+                    <div class="glass-panel p-8 rounded-2xl border-l-4 border-l-brand-500">
+                        <div class="flex items-center gap-4 mb-4">
+                            <div class="w-12 h-12 rounded-xl bg-brand-500/20 text-brand-400 flex items-center justify-center text-xl">
+                                <i class="fa-solid fa-chart-network"></i>
+                            </div>
+                            <h3 class="text-xl font-bold">Power BI-Style Dashboard</h3>
+                        </div>
+                        <p class="text-slate-400 text-sm mb-6 leading-relaxed">Build interactive multi-chart dashboards with bar, line, scatter, pie, box, heatmap, and more. Choose axes, aggregations, and color groupings — all with drag-and-drop simplicity.</p>
+                        <div class="bg-dark-bg p-3 rounded-lg border border-white/5 flex gap-3 items-start">
+                            <i class="fa-solid fa-lightbulb text-accent-warning mt-1"></i>
+                            <p class="text-xs text-slate-300"><strong class="text-white">Why use this:</strong> Quickly visualize trends and patterns across any vehicle dataset without exporting to external BI tools.</p>
+                        </div>
+                    </div>
+
+                    <!-- Feature 2 -->
+                    <div class="glass-panel p-8 rounded-2xl border-l-4 border-l-red-500">
+                        <div class="flex items-center gap-4 mb-4">
+                            <div class="w-12 h-12 rounded-xl bg-red-500/20 text-red-400 flex items-center justify-center text-xl">
+                                <i class="fa-solid fa-gauge-high"></i>
+                            </div>
+                            <h3 class="text-xl font-bold">Automotive-Specific Analytics</h3>
+                        </div>
+                        <p class="text-slate-400 text-sm mb-6 leading-relaxed">Purpose-built analyzers for fuel efficiency, EV battery health, vehicle reliability scoring, emissions profiling, and engine performance curves. Auto-detects relevant columns instantly.</p>
+                        <div class="bg-dark-bg p-3 rounded-lg border border-white/5 flex gap-3 items-start">
+                            <i class="fa-solid fa-lightbulb text-accent-warning mt-1"></i>
+                            <p class="text-xs text-slate-300"><strong class="text-white">Why use this:</strong> Domain-specific insights that generic generic analytics tools can't provide — tailored specifically for automotive engineers.</p>
+                        </div>
+                    </div>
+
+                    <!-- Feature 3 -->
+                    <div class="glass-panel p-8 rounded-2xl border-l-4 border-l-accent-success">
+                        <div class="flex items-center gap-4 mb-4">
+                            <div class="w-12 h-12 rounded-xl bg-green-500/20 text-green-400 flex items-center justify-center text-xl">
+                                <i class="fa-solid fa-wand-magic-sparkles"></i>
+                            </div>
+                            <h3 class="text-xl font-bold">Smart Data Explorer & Cleaning</h3>
+                        </div>
+                        <p class="text-slate-400 text-sm mb-6 leading-relaxed">Profile every column, detect quality issues (missing values, duplicates, outliers, wrong types), and fix everything with a single click. Full data quality scoring included.</p>
+                        <div class="bg-dark-bg p-3 rounded-lg border border-white/5 flex gap-3 items-start">
+                            <i class="fa-solid fa-lightbulb text-accent-warning mt-1"></i>
+                            <p class="text-xs text-slate-300"><strong class="text-white">Why use this:</strong> Clean data produces reliable insights. This tool finds and fixes hidden structural issues you might miss manually.</p>
+                        </div>
+                    </div>
+
+                    <!-- Feature 4 -->
+                    <div class="glass-panel p-8 rounded-2xl border-l-4 border-l-accent-purple">
+                        <div class="flex items-center gap-4 mb-4">
+                            <div class="w-12 h-12 rounded-xl bg-purple-500/20 text-purple-400 flex items-center justify-center text-xl">
+                                <i class="fa-solid fa-microchip"></i>
+                            </div>
+                            <h3 class="text-xl font-bold">Breeze AI Automated Intelligence</h3>
+                        </div>
+                        <p class="text-slate-400 text-sm mb-6 leading-relaxed">One-click full dataset analysis: statistical summaries in plain English, correlation discovery, anomaly detection (Isolation Forest + Z-Score), and auto-suggested visualizations.</p>
+                        <div class="bg-dark-bg p-3 rounded-lg border border-white/5 flex gap-3 items-start">
+                            <i class="fa-solid fa-lightbulb text-accent-warning mt-1"></i>
+                            <p class="text-xs text-slate-300"><strong class="text-white">Why use this:</strong> Get expert-level data insights and identify critical outliers in seconds — no statistics or machine learning background required.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section id="dashboard-demo" class="py-20 relative bg-dark-card border-t border-white/5">
+            <div class="max-w-7xl mx-auto px-6 md:px-12">
+                <div class="mb-10">
+                    <h2 class="text-3xl font-bold mb-4"><i class="fa-solid fa-chart-line text-brand-500 mr-2"></i> Interactive Vehicle Analytics</h2>
+                    <p class="text-slate-400">Experience the specialized automotive charting engine. Click the views below to analyze simulated telemetry data.</p>
+                </div>
+
+                <div class="grid lg:grid-cols-4 gap-6">
+                    <!-- Controls -->
+                    <div class="lg:col-span-1 space-y-3">
+                        <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">Select View</p>
+                        
+                        <button onclick="updateDemoChart('battery', this)" class="demo-btn active-demo-btn w-full text-left px-5 py-4 rounded-xl border border-brand-500/50 bg-brand-500/10 transition-all flex items-center gap-3">
+                            <div class="w-8 h-8 rounded-full bg-brand-500/20 text-brand-400 flex items-center justify-center"><i class="fa-solid fa-car-battery"></i></div>
+                            <div>
+                                <h4 class="font-semibold text-white text-sm">EV Battery Health</h4>
+                                <p class="text-[10px] text-slate-400">Degradation vs Mileage</p>
+                            </div>
+                        </button>
+                        
+                        <button onclick="updateDemoChart('efficiency', this)" class="demo-btn w-full text-left px-5 py-4 rounded-xl border border-white/5 bg-dark-bg hover:bg-white/5 transition-all flex items-center gap-3">
+                            <div class="w-8 h-8 rounded-full bg-green-500/20 text-green-400 flex items-center justify-center"><i class="fa-solid fa-leaf"></i></div>
+                            <div>
+                                <h4 class="font-semibold text-slate-300">Fleet Efficiency</h4>
+                                <p class="text-[10px] text-slate-500">Avg MPG across models</p>
+                            </div>
+                        </button>
+                        
+                        <button onclick="updateDemoChart('emissions', this)" class="demo-btn w-full text-left px-5 py-4 rounded-xl border border-white/5 bg-dark-bg hover:bg-white/5 transition-all flex items-center gap-3">
+                            <div class="w-8 h-8 rounded-full bg-orange-500/20 text-orange-400 flex items-center justify-center"><i class="fa-solid fa-smog"></i></div>
+                            <div>
+                                <h4 class="font-semibold text-slate-300">CO2 Emissions</h4>
+                                <p class="text-[10px] text-slate-500">Monthly fleet output</p>
+                            </div>
+                        </button>
+
+                        <div class="mt-6 p-4 bg-dark-bg border border-white/5 rounded-xl">
+                            <p class="text-xs text-slate-400 mb-2">Breeze AI Insight <i class="fa-solid fa-sparkles text-accent-warning"></i></p>
+                            <p id="aiInsight" class="text-sm text-slate-200 italic">"Battery capacity drops significantly faster in vehicles operating in regions with average temps above 35°C."</p>
+                        </div>
+                    </div>
+
+                    <!-- Chart Canvas -->
+                    <div class="lg:col-span-3 glass-panel rounded-2xl p-6 relative min-h-[400px] flex flex-col">
+                        <div id="chartSpinner" class="absolute inset-0 bg-dark-card/80 backdrop-blur-sm z-10 rounded-2xl flex items-center justify-center opacity-0 pointer-events-none transition-opacity duration-300">
+                            <i class="fa-solid fa-circle-notch fa-spin text-brand-400 text-3xl"></i>
+                        </div>
+                        <div class="flex justify-between items-center mb-6">
+                            <h3 id="chartTitle" class="text-lg font-bold">Battery Degradation Curve (Sample Data)</h3>
+                            <div class="flex gap-2">
+                                <button class="w-8 h-8 rounded bg-dark-bg hover:bg-white/10 flex items-center justify-center border border-white/10 transition-colors" title="Download Image"><i class="fa-solid fa-download text-xs text-slate-400"></i></button>
+                                <button class="w-8 h-8 rounded bg-dark-bg hover:bg-white/10 flex items-center justify-center border border-white/10 transition-colors" title="Expand"><i class="fa-solid fa-expand text-xs text-slate-400"></i></button>
+                            </div>
+                        </div>
+                        <div class="flex-grow w-full relative">
+                            <canvas id="mainChart"></canvas>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <footer class="border-t border-white/10 bg-[#060A13] pt-12 pb-6">
+        <div class="max-w-7xl mx-auto px-6 md:px-12">
+            <div class="flex flex-col md:flex-row justify-between items-center mb-8 gap-4">
+                <div class="flex items-center gap-2">
+                    <i class="fa-solid fa-car text-brand-500 text-xl"></i>
+                    <span class="text-xl font-bold">AutoAnalytics <span class="text-brand-400">Pro</span></span>
+                </div>
+                <div class="text-slate-500 text-sm flex gap-6">
+                    <a href="#" class="hover:text-white transition-colors">Documentation</a>
+                    <a href="#" class="hover:text-white transition-colors">API Reference</a>
+                    <a href="#" class="hover:text-white transition-colors">Support</a>
+                </div>
+            </div>
+            <div class="text-center text-slate-600 text-xs border-t border-white/5 pt-6">
+                AutoAnalytics Pro v1.2 • Built for Automotive Data Analysts • Simulated Web Demo
+            </div>
+        </div>
+    </footer>
+
+    <script>
+        // --- UI Interactions & State Management ---
+        
+        function showToast(message) {
+            const toast = document.getElementById("toast");
+            document.getElementById("toastMsg").innerText = message;
+            toast.className = "show";
+            setTimeout(function(){ toast.className = toast.className.replace("show", ""); }, 3000);
+        }
+
+        function scrollToSection(id) {
+            document.getElementById(id).scrollIntoView({ behavior: 'smooth' });
+        }
+
+        // --- Data Loading Simulation ---
+        
+        // Mock data for the table preview
+        const mockTableData = {
+            'EV Battery Health Telemetry': [
+                ['EV-8492', 'Tesla Model 3', '94.2%', '45,200', '132', '<span class="text-green-400">Healthy</span>'],
+                ['EV-2311', 'Ford Mustang Mach-E', '88.5%', '62,100', '115', '<span class="text-green-400">Healthy</span>'],
+                ['EV-9932', 'Nissan Leaf', '72.1%', '98,000', '98', '<span class="text-orange-400">Warning</span>'],
+                ['EV-4412', 'Hyundai Ioniq 5', '98.9%', '12,500', '125', '<span class="text-green-400">Healthy</span>'],
+                ['EV-1029', 'Chevy Bolt', '65.4%', '115,000', '102', '<span class="text-red-400">Critical</span>']
+            ],
+            'Commercial Fleet Operations': [
+                ['TRK-001', 'Freightliner Cascadia', 'N/A', '245,000', '7.2', '<span class="text-green-400">Active</span>'],
+                ['TRK-045', 'Volvo VNL', 'N/A', '189,000', '6.8', '<span class="text-orange-400">Maint Req</span>'],
+                ['VAN-221', 'Ford Transit', 'N/A', '85,000', '14.5', '<span class="text-green-400">Active</span>'],
+                ['TRK-092', 'Peterbilt 579', 'N/A', '412,000', '6.1', '<span class="text-red-400">In Shop</span>'],
+                ['VAN-110', 'Ram ProMaster', 'N/A', '32,000', '16.2', '<span class="text-green-400">Active</span>']
+            ],
+            'Messy Training Dataset': [
+                ['V-??', 'TsoTa Camry', 'NULL', '-500', 'NaN', '<span class="text-slate-400">Unknown</span>'],
+                ['V-02', 'Honda', '85', '120k', '25', '<span class="text-green-400">OK</span>'],
+                ['V-03', 'Ford F150', '999%', '45000', '0', '<span class="text-orange-400">Error</span>'],
+                ['...', '...', '...', '...', '...', '...'],
+                ['V-99', 'BMW X5', 'N/A', 'StringVal', '22', '<span class="text-slate-400">Unknown</span>']
+            ]
+        };
+
+        const mockStats = {
+            'EV Battery Health Telemetry': { rows: '5,000', cols: '14', num: '10', cat: '4', comp: '99.8%' },
+            'Commercial Fleet Operations': { rows: '12,450', cols: '22', num: '15', cat: '7', comp: '96.5%' },
+            'Messy Training Dataset': { rows: '85,000', cols: '9', num: '3', cat: '6', comp: '64.2%' }
+        };
+
+        function simulateLoading(datasetName) {
+            // Show loading overlay
+            const overlay = document.getElementById('loadingOverlay');
+            overlay.classList.remove('hidden');
+            overlay.classList.add('flex');
+            
+            let texts = [
+                "Reading file chunks...",
+                "Detecting automotive columns (VIN, Odometer, SoC)...",
+                "Generating data quality profile...",
+                "Preparing Breeze AI insights..."
+            ];
+            
+            let textIdx = 0;
+            const textEl = document.getElementById('loadingText');
+            
+            const interval = setInterval(() => {
+                textIdx++;
+                if(textIdx < texts.length) textEl.innerText = texts[textIdx];
+            }, 600);
+
+            // Finish loading
+            setTimeout(() => {
+                clearInterval(interval);
+                overlay.classList.add('hidden');
+                overlay.classList.remove('flex');
+                
+                activateDatasetView(datasetName);
+                showToast(`Loaded ${datasetName} successfully!`);
+                
+            }, 2500);
+        }
+
+        // File drop functionality
+        const dropZone = document.getElementById('dropZone');
+        const fileInput = document.getElementById('fileInput');
+
+        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+            dropZone.addEventListener(eventName, preventDefaults, false);
+        });
+
+        function preventDefaults (e) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+
+        ['dragenter', 'dragover'].forEach(eventName => {
+            dropZone.addEventListener(eventName, () => dropZone.classList.add('dragover'), false);
+        });
+
+        ['dragleave', 'drop'].forEach(eventName => {
+            dropZone.addEventListener(eventName, () => dropZone.classList.remove('dragover'), false);
+        });
+
+        dropZone.addEventListener('drop', (e) => {
+            let dt = e.dataTransfer;
+            let files = dt.files;
+            if(files.length > 0) handleFileUpload(files[0]);
+        });
+
+        function handleFileUpload(input) {
+            let file = input.files ? input.files[0] : input;
+            if(!file) return;
+            simulateLoading(file.name || 'Custom_Upload.csv');
+        }
+
+        function activateDatasetView(name) {
+            // Populate DOM
+            document.getElementById('activeDatasetName').innerText = name;
+            
+            // Stats
+            const stats = mockStats[name] || mockStats['Commercial Fleet Operations']; // Default fallback
+            document.getElementById('statRows').innerText = stats.rows;
+            document.getElementById('statCols').innerText = stats.cols;
+            document.getElementById('statNum').innerText = stats.num;
+            document.getElementById('statCat').innerText = stats.cat;
+            
+            const compEl = document.getElementById('statComp');
+            compEl.innerText = stats.comp;
+            if(parseFloat(stats.comp) < 80) compEl.className = "text-2xl font-bold text-red-400";
+            else if(parseFloat(stats.comp) < 95) compEl.className = "text-2xl font-bold text-orange-400";
+            else compEl.className = "text-2xl font-bold text-accent-success";
+
+            // Table body
+            const tbody = document.getElementById('tableBody');
+            tbody.innerHTML = '';
+            const rows = mockTableData[name] || mockTableData['Commercial Fleet Operations'];
+            
+            rows.forEach(row => {
+                const tr = document.createElement('tr');
+                tr.className = "hover:bg-white/5 transition-colors";
+                row.forEach((cell, i) => {
+                    const td = document.createElement('td');
+                    td.className = `px-4 py-3 ${i >= 2 && i <= 4 ? 'text-right' : ''} ${i === 0 ? 'font-medium text-white' : ''}`;
+                    td.innerHTML = cell;
+                    tr.appendChild(td);
+                });
+                tbody.appendChild(tr);
+            });
+
+            // Show section
+            document.getElementById('activeDatasetSection').classList.remove('hidden');
+            scrollToSection('activeDatasetSection');
+        }
+
+        function clearDataset() {
+            document.getElementById('activeDatasetSection').classList.add('hidden');
+            document.getElementById('fileInput').value = '';
+            showToast("Dataset cleared.");
+            scrollToSection('uploader');
+        }
+
+        
+        const chartDefinitions = {
+            battery: {
+                title: 'EV Battery Health: Degradation vs Mileage',
+                insight: '"Battery capacity drops significantly faster in vehicles operating in regions with average temps above 35°C."',
+                type: 'scatter',
+                data: {
+                    datasets: [{
+                        label: 'Healthy Cells',
+                        data: Array.from({length: 50}, () => ({x: Math.random() * 100000, y: 100 - (Math.random() * 10)})),
+                        backgroundColor: '#10B981', // green
+                    }, {
+                        label: 'Degraded Cells',
+                        data: Array.from({length: 20}, () => ({x: 50000 + Math.random() * 70000, y: 85 - (Math.random() * 20)})),
+                        backgroundColor: '#EF4444', // red
+                    }]
+                },
+                options: {
+                    scales: {
+                        x: { title: { display: true, text: 'Odometer (Miles)', color: '#94a3b8' }, grid: {color: '#1e293b'} },
+                        y: { title: { display: true, text: 'State of Health (%)', color: '#94a3b8' }, grid: {color: '#1e293b'}, min: 50, max: 105 }
+                    }
+                }
+            },
+            efficiency: {
+                title: 'Fleet Efficiency: Avg MPG by Model',
+                insight: '"Ford Transit vans in the Northeast sector are showing a 12% drop in efficiency due to suspected prolonged idle times."',
+                type: 'bar',
+                data: {
+                    labels: ['Cascadia', 'VNL', 'Transit', 'ProMaster', 'Sprinter', 'F-150', 'Silverado'],
+                    datasets: [{
+                        label: 'Avg MPG',
+                        data: [7.2, 6.8, 15.5, 16.2, 14.8, 22.1, 20.5],
+                        backgroundColor: '#3B82F6', // blue
+                        borderRadius: 4
+                    }]
+                },
+                options: {
+                    scales: {
+                        x: { grid: {display: false} },
+                        y: { title: { display: true, text: 'Miles Per Gallon (MPG)', color: '#94a3b8' }, grid: {color: '#1e293b'} }
+                    }
+                }
+            },
+            emissions: {
+                title: 'CO2 Emissions Trend (Metric Tons)',
+                insight: '"Emissions peaked in July. Recommend utilizing Route Optimization AI to reduce unnecessary mileage during peak traffic hours."',
+                type: 'line',
+                data: {
+                    labels: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug'],
+                    datasets: [{
+                        label: 'Total CO2',
+                        data: [450, 430, 480, 520, 510, 680, 750, 620],
+                        borderColor: '#F59E0B', // orange
+                        backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                        fill: true,
+                        tension: 0.4,
+                        borderWidth: 3
+                    }]
+                },
+                options: {
+                    scales: {
+                        x: { grid: {display: false} },
+                        y: { grid: {color: '#1e293b'} }
+                    }
+                }
+            }
+        };
+
+        // Initialize Global Chart Configuration
+        Chart.defaults.color = '#cbd5e1';
+        Chart.defaults.font.family = 'Inter';
+        
+        let demoChart;
+
+        function initChart() {
+            const ctx = document.getElementById('mainChart').getContext('2d');
+            const initialConfig = chartDefinitions['battery'];
+            
+            demoChart = new Chart(ctx, {
+                type: initialConfig.type,
+                data: initialConfig.data,
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: { position: 'top' }
+                    },
+                    ...initialConfig.options
+                }
+            });
+        }
+
+        // Run on load
+        window.addEventListener('DOMContentLoaded', () => {
+            initChart();
+        });
+
+        // Handle button clicks to update chart
+        function updateDemoChart(type, btnElement) {
+            // UI Updates for buttons
+            const buttons = document.querySelectorAll('.demo-btn');
+            buttons.forEach(btn => {
+                btn.classList.remove('border-brand-500/50', 'bg-brand-500/10');
+                btn.classList.add('border-white/5', 'bg-dark-bg');
+                
+                // reset text colors
+                const title = btn.querySelector('h4');
+                if(title) title.classList.replace('text-white', 'text-slate-300');
+            });
+            
+            btnElement.classList.remove('border-white/5', 'bg-dark-bg');
+            btnElement.classList.add('border-brand-500/50', 'bg-brand-500/10');
+            const activeTitle = btnElement.querySelector('h4');
+            if(activeTitle) activeTitle.classList.replace('text-slate-300', 'text-white');
+
+            // Show Spinner
+            const spinner = document.getElementById('chartSpinner');
+            spinner.classList.remove('opacity-0');
+
+            // Simulate computation delay
+            setTimeout(() => {
+                const config = chartDefinitions[type];
+                
+                // Update text
+                document.getElementById('chartTitle').innerText = config.title;
+                document.getElementById('aiInsight').innerText = config.insight;
+
+                // Destroy old chart and build new one to handle type changes properly
+                if(demoChart) demoChart.destroy();
+                
+                const ctx = document.getElementById('mainChart').getContext('2d');
+                demoChart = new Chart(ctx, {
+                    type: config.type,
+                    data: config.data,
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        animation: { duration: 800, easing: 'easeOutQuart' },
+                        plugins: { legend: { position: 'top' } },
+                        ...config.options
+                    }
+                });
+
+                spinner.classList.add('opacity-0');
+            }, 600);
+        }
+
+    </script>
+</body>
+</html>

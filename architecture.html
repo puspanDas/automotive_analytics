@@ -1,0 +1,1156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AutoAnalytics Pro — Architecture & Technology Deep Dive</title>
+    <meta name="description" content="Complete architectural breakdown of AutoAnalytics Pro — how our algorithms, engines, and unique features work under the hood.">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Outfit:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        /* ═══════════════════════════════════════════
+           BASE & VARIABLES
+           ═══════════════════════════════════════════ */
+        *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+        :root {
+            --bg-primary: #06080F;
+            --bg-secondary: #0B1120;
+            --bg-card: rgba(17, 24, 39, 0.55);
+            --bg-glass: rgba(17, 24, 39, 0.5);
+            --accent-blue: #3B82F6;
+            --accent-cyan: #22D3EE;
+            --accent-purple: #8B5CF6;
+            --accent-green: #10B981;
+            --accent-amber: #F59E0B;
+            --accent-red: #EF4444;
+            --accent-pink: #EC4899;
+            --text-primary: #F1F5F9;
+            --text-secondary: #94A3B8;
+            --text-muted: #475569;
+            --border-subtle: rgba(255,255,255,0.06);
+            --glow-blue: rgba(59,130,246,0.25);
+            --glow-cyan: rgba(34,211,238,0.2);
+            --glow-purple: rgba(139,92,246,0.2);
+            --font-body: 'Inter', system-ui, sans-serif;
+            --font-heading: 'Outfit', sans-serif;
+            --font-mono: 'JetBrains Mono', monospace;
+            --radius: 16px;
+        }
+
+        html { scroll-behavior: smooth; }
+        body {
+            font-family: var(--font-body);
+            background: var(--bg-primary);
+            color: var(--text-primary);
+            line-height: 1.7;
+            overflow-x: hidden;
+        }
+
+        /* ═══════════════════════════════════════════
+           SCROLLBAR
+           ═══════════════════════════════════════════ */
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: var(--bg-primary); }
+        ::-webkit-scrollbar-thumb { background: #1E293B; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #334155; }
+
+        /* ═══════════════════════════════════════════
+           LAYOUT
+           ═══════════════════════════════════════════ */
+        .container { max-width: 1200px; margin: 0 auto; padding: 0 2rem; }
+
+        /* ═══════════════════════════════════════════
+           ANIMATED BG
+           ═══════════════════════════════════════════ */
+        .bg-grid {
+            position: fixed; inset: 0; z-index: 0; pointer-events: none;
+            background-image:
+                linear-gradient(rgba(59,130,246,0.03) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(59,130,246,0.03) 1px, transparent 1px);
+            background-size: 60px 60px;
+        }
+        .bg-orb {
+            position: fixed; border-radius: 50%; pointer-events: none; z-index: 0;
+            filter: blur(100px); opacity: 0.5;
+        }
+        .bg-orb-1 { width: 600px; height: 600px; top: -100px; right: -150px;
+                     background: radial-gradient(circle, var(--glow-blue), transparent 70%);
+                     animation: orb-float 15s ease-in-out infinite; }
+        .bg-orb-2 { width: 500px; height: 500px; bottom: 10%; left: -100px;
+                     background: radial-gradient(circle, var(--glow-purple), transparent 70%);
+                     animation: orb-float 18s ease-in-out infinite reverse; }
+        .bg-orb-3 { width: 400px; height: 400px; top: 50%; left: 40%;
+                     background: radial-gradient(circle, var(--glow-cyan), transparent 70%);
+                     animation: orb-float 20s ease-in-out infinite 3s; }
+
+        @keyframes orb-float {
+            0%,100% { transform: translate(0, 0) scale(1); }
+            33% { transform: translate(40px, -30px) scale(1.05); }
+            66% { transform: translate(-20px, 25px) scale(0.95); }
+        }
+
+        /* ═══════════════════════════════════════════
+           NAVIGATION
+           ═══════════════════════════════════════════ */
+        nav {
+            position: sticky; top: 0; z-index: 100;
+            background: rgba(6,8,15,0.8); backdrop-filter: blur(20px);
+            border-bottom: 1px solid var(--border-subtle);
+            padding: 0.8rem 0;
+        }
+        nav .container { display: flex; align-items: center; justify-content: space-between; }
+        .nav-logo {
+            font-family: var(--font-heading); font-weight: 800; font-size: 1.3rem;
+            background: linear-gradient(135deg, #60A5FA, #A78BFA);
+            -webkit-background-clip: text; background-clip: text;
+            -webkit-text-fill-color: transparent; color: transparent;
+        }
+        .nav-links { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+        .nav-links a {
+            color: var(--text-secondary); text-decoration: none; font-size: 0.82rem;
+            padding: 0.35rem 0.75rem; border-radius: 8px; font-weight: 500;
+            transition: all 0.25s ease;
+        }
+        .nav-links a:hover { color: var(--text-primary); background: rgba(255,255,255,0.05); }
+
+        /* ═══════════════════════════════════════════
+           HERO
+           ═══════════════════════════════════════════ */
+        .hero {
+            position: relative; z-index: 1;
+            text-align: center; padding: 6rem 0 4rem;
+        }
+        .hero-badge {
+            display: inline-flex; align-items: center; gap: 0.5rem;
+            padding: 0.4rem 1rem; border-radius: 99px;
+            background: var(--bg-glass); backdrop-filter: blur(12px);
+            border: 1px solid rgba(59,130,246,0.3);
+            font-size: 0.75rem; font-weight: 600; color: #60A5FA;
+            margin-bottom: 1.5rem;
+            animation: fade-up 0.8s ease-out both;
+        }
+        .hero h1 {
+            font-family: var(--font-heading); font-size: clamp(2.5rem, 5vw, 4rem);
+            font-weight: 900; letter-spacing: -0.03em; line-height: 1.1;
+            margin-bottom: 1rem;
+            animation: fade-up 0.8s ease-out 0.15s both;
+        }
+        .hero h1 span {
+            background: linear-gradient(135deg, #60A5FA, #A78BFA, #22D3EE);
+            -webkit-background-clip: text; background-clip: text;
+            -webkit-text-fill-color: transparent; color: transparent;
+        }
+        .hero p {
+            font-size: 1.15rem; color: var(--text-secondary); max-width: 650px;
+            margin: 0 auto 2rem;
+            animation: fade-up 0.8s ease-out 0.3s both;
+        }
+
+        /* ═══════════════════════════════════════════
+           SECTIONS
+           ═══════════════════════════════════════════ */
+        section { position: relative; z-index: 1; padding: 5rem 0; }
+        .section-label {
+            font-size: 0.7rem; font-weight: 700; text-transform: uppercase;
+            letter-spacing: 0.18em; margin-bottom: 0.5rem;
+        }
+        .section-label.blue { color: var(--accent-blue); }
+        .section-label.purple { color: var(--accent-purple); }
+        .section-label.green { color: var(--accent-green); }
+        .section-label.amber { color: var(--accent-amber); }
+        .section-label.cyan { color: var(--accent-cyan); }
+        .section-label.red { color: var(--accent-red); }
+        .section-label.pink { color: var(--accent-pink); }
+
+        section h2 {
+            font-family: var(--font-heading); font-size: 2.2rem; font-weight: 800;
+            margin-bottom: 0.6rem; letter-spacing: -0.02em;
+        }
+        section .section-desc {
+            color: var(--text-secondary); font-size: 1.05rem; max-width: 700px;
+            margin-bottom: 2.5rem; line-height: 1.75;
+        }
+
+        /* ═══════════════════════════════════════════
+           GLASS CARD
+           ═══════════════════════════════════════════ */
+        .card {
+            background: var(--bg-glass); backdrop-filter: blur(14px);
+            border: 1px solid var(--border-subtle); border-radius: var(--radius);
+            padding: 2rem; position: relative; overflow: hidden;
+            transition: all 0.4s cubic-bezier(0.16,1,0.3,1);
+        }
+        .card::before {
+            content: ''; position: absolute; top: 0; left: 0; right: 0; height: 1px;
+            background: linear-gradient(90deg, transparent, rgba(255,255,255,0.08), transparent);
+        }
+        .card:hover {
+            border-color: rgba(96,165,250,0.25);
+            transform: translateY(-4px);
+            box-shadow: 0 20px 50px rgba(0,0,0,0.4), 0 0 30px var(--glow-blue);
+        }
+
+        /* ═══════════════════════════════════════════
+           ARCHITECTURE DIAGRAM (CSS-ONLY)
+           ═══════════════════════════════════════════ */
+        .arch-diagram {
+            display: grid; grid-template-columns: 1fr; gap: 1rem;
+            max-width: 900px; margin: 0 auto;
+        }
+        .arch-layer {
+            background: var(--bg-glass); backdrop-filter: blur(14px);
+            border: 1px solid var(--border-subtle); border-radius: var(--radius);
+            padding: 1.5rem 2rem; position: relative;
+            transition: all 0.4s ease;
+        }
+        .arch-layer:hover { border-color: rgba(96,165,250,0.3); transform: scale(1.01); }
+        .arch-layer-label {
+            font-family: var(--font-mono); font-size: 0.68rem; font-weight: 600;
+            text-transform: uppercase; letter-spacing: 0.15em; margin-bottom: 0.6rem;
+        }
+        .arch-layer-title {
+            font-family: var(--font-heading); font-size: 1.15rem; font-weight: 700;
+            margin-bottom: 0.3rem;
+        }
+        .arch-layer-desc { font-size: 0.88rem; color: var(--text-secondary); line-height: 1.6; }
+        .arch-modules {
+            display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.8rem;
+        }
+        .arch-mod {
+            padding: 0.3rem 0.7rem; border-radius: 6px; font-size: 0.72rem;
+            font-family: var(--font-mono); font-weight: 500; border: 1px solid;
+        }
+        .arch-connector {
+            text-align: center; font-size: 1.2rem; color: var(--text-muted);
+            padding: 0.2rem 0; letter-spacing: 0.2em;
+        }
+
+        /* ═══════════════════════════════════════════
+           FEATURE GRID
+           ═══════════════════════════════════════════ */
+        .feature-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.25rem; }
+        .feature-card { padding: 1.8rem; }
+        .feature-icon {
+            width: 48px; height: 48px; border-radius: 12px;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 1.4rem; margin-bottom: 1rem;
+        }
+        .feature-card h3 {
+            font-family: var(--font-heading); font-size: 1.1rem; font-weight: 700;
+            margin-bottom: 0.4rem;
+        }
+        .feature-card p { font-size: 0.88rem; color: var(--text-secondary); line-height: 1.65; }
+        .feature-tag {
+            display: inline-block; padding: 0.2rem 0.5rem; border-radius: 4px;
+            font-size: 0.65rem; font-weight: 700; text-transform: uppercase;
+            letter-spacing: 0.08em; margin-top: 0.8rem;
+        }
+
+        /* ═══════════════════════════════════════════
+           ALGORITHM CARDS
+           ═══════════════════════════════════════════ */
+        .algo-flow {
+            display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 1rem; margin-top: 1.5rem;
+        }
+        .algo-step {
+            background: var(--bg-glass); backdrop-filter: blur(14px);
+            border: 1px solid var(--border-subtle); border-radius: 12px;
+            padding: 1.4rem; position: relative;
+            transition: all 0.3s ease;
+        }
+        .algo-step:hover { border-color: rgba(96,165,250,0.3); transform: translateY(-3px); }
+        .algo-step-num {
+            font-family: var(--font-heading); font-size: 2rem; font-weight: 900;
+            opacity: 0.12; position: absolute; top: 0.5rem; right: 1rem;
+        }
+        .algo-step h4 {
+            font-family: var(--font-heading); font-size: 0.95rem; font-weight: 700;
+            margin-bottom: 0.4rem;
+        }
+        .algo-step p { font-size: 0.82rem; color: var(--text-secondary); line-height: 1.6; }
+        .algo-step code {
+            font-family: var(--font-mono); font-size: 0.72rem;
+            background: rgba(139,92,246,0.12); color: #C4B5FD;
+            padding: 0.15rem 0.4rem; border-radius: 4px;
+        }
+
+        /* ═══════════════════════════════════════════
+           HIERARCHY PATTERN
+           ═══════════════════════════════════════════ */
+        .hierarchy { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; margin: 2rem 0; }
+        .h-node {
+            background: var(--bg-glass); backdrop-filter: blur(14px);
+            border: 1px solid; border-radius: 12px;
+            padding: 0.8rem 1.5rem; text-align: center; min-width: 240px;
+            transition: all 0.3s ease;
+        }
+        .h-node:hover { transform: scale(1.03); }
+        .h-node h4 { font-family: var(--font-heading); font-size: 0.95rem; font-weight: 700; }
+        .h-node p { font-size: 0.75rem; color: var(--text-secondary); }
+        .h-arrow { font-size: 1.4rem; color: var(--text-muted); }
+        .h-row { display: flex; gap: 1rem; flex-wrap: wrap; justify-content: center; }
+
+        /* ═══════════════════════════════════════════
+           ROADMAP TIMELINE
+           ═══════════════════════════════════════════ */
+        .timeline { position: relative; padding-left: 2.5rem; margin-top: 2rem; }
+        .timeline::before {
+            content: ''; position: absolute; left: 0.65rem; top: 0; bottom: 0;
+            width: 2px;
+            background: linear-gradient(180deg, var(--accent-blue), var(--accent-purple), var(--accent-cyan));
+        }
+        .tl-item { position: relative; padding-bottom: 2.5rem; }
+        .tl-dot {
+            position: absolute; left: -2.15rem; top: 0.3rem;
+            width: 14px; height: 14px; border-radius: 50%;
+            border: 2px solid; background: var(--bg-primary);
+        }
+        .tl-item h4 { font-family: var(--font-heading); font-size: 1.05rem; font-weight: 700; margin-bottom: 0.3rem; }
+        .tl-item p { font-size: 0.88rem; color: var(--text-secondary); line-height: 1.65; }
+        .tl-badge {
+            display: inline-block; padding: 0.15rem 0.5rem; border-radius: 4px;
+            font-size: 0.65rem; font-weight: 700; text-transform: uppercase;
+            letter-spacing: 0.06em; margin-bottom: 0.5rem;
+        }
+
+        /* ═══════════════════════════════════════════
+           PERF BARS
+           ═══════════════════════════════════════════ */
+        .perf-bar-group { margin: 1.5rem 0; }
+        .perf-row { margin-bottom: 1rem; }
+        .perf-label { display: flex; justify-content: space-between; font-size: 0.82rem; margin-bottom: 0.3rem; }
+        .perf-label span:first-child { color: var(--text-primary); font-weight: 600; }
+        .perf-label span:last-child { color: var(--text-secondary); font-family: var(--font-mono); font-size: 0.75rem; }
+        .perf-track { height: 8px; background: rgba(255,255,255,0.04); border-radius: 99px; overflow: hidden; }
+        .perf-fill {
+            height: 100%; border-radius: 99px;
+            transition: width 1.5s cubic-bezier(0.16,1,0.3,1);
+            width: 0;
+        }
+        .perf-fill.animate { /* set by JS */ }
+
+        /* ═══════════════════════════════════════════
+           CODE BLOCK
+           ═══════════════════════════════════════════ */
+        .code-block {
+            background: rgba(0,0,0,0.4); border: 1px solid var(--border-subtle);
+            border-radius: 10px; padding: 1.2rem 1.5rem; margin: 1rem 0;
+            font-family: var(--font-mono); font-size: 0.78rem; line-height: 1.8;
+            color: #CBD5E1; overflow-x: auto;
+        }
+        .code-block .kw { color: #C084FC; }
+        .code-block .fn { color: #22D3EE; }
+        .code-block .str { color: #34D399; }
+        .code-block .cmt { color: #475569; font-style: italic; }
+        .code-block .num { color: #FBBF24; }
+
+        /* ═══════════════════════════════════════════
+           FOOTER
+           ═══════════════════════════════════════════ */
+        footer {
+            text-align: center; padding: 3rem 0; font-size: 0.78rem;
+            color: var(--text-muted); border-top: 1px solid var(--border-subtle);
+            position: relative; z-index: 1;
+        }
+
+        /* ═══════════════════════════════════════════
+           ANIMATIONS
+           ═══════════════════════════════════════════ */
+        @keyframes fade-up {
+            from { opacity: 0; transform: translateY(25px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes pulse-glow {
+            0%,100% { box-shadow: 0 0 8px rgba(59,130,246,0.2); }
+            50% { box-shadow: 0 0 25px rgba(59,130,246,0.4); }
+        }
+        @keyframes slide-right {
+            from { opacity: 0; transform: translateX(-30px); }
+            to { opacity: 1; transform: translateX(0); }
+        }
+
+        .reveal { opacity: 0; transform: translateY(30px); transition: all 0.7s cubic-bezier(0.16,1,0.3,1); }
+        .reveal.visible { opacity: 1; transform: translateY(0); }
+        .reveal-delay-1 { transition-delay: 0.1s; }
+        .reveal-delay-2 { transition-delay: 0.2s; }
+        .reveal-delay-3 { transition-delay: 0.3s; }
+        .reveal-delay-4 { transition-delay: 0.4s; }
+
+        /* ═══════════════════════════════════════════
+           RESPONSIVE
+           ═══════════════════════════════════════════ */
+        @media (max-width: 768px) {
+            .container { padding: 0 1.2rem; }
+            .hero h1 { font-size: 2rem; }
+            .feature-grid { grid-template-columns: 1fr; }
+            .algo-flow { grid-template-columns: 1fr; }
+            .nav-links { display: none; }
+            .h-row { flex-direction: column; align-items: center; }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- BG Effects -->
+    <div class="bg-grid"></div>
+    <div class="bg-orb bg-orb-1"></div>
+    <div class="bg-orb bg-orb-2"></div>
+    <div class="bg-orb bg-orb-3"></div>
+
+    <!-- NAV -->
+    <nav>
+        <div class="container">
+            <div class="nav-logo">🚗 AutoAnalytics Pro</div>
+            <div class="nav-links">
+                <a href="#architecture">Architecture</a>
+                <a href="#engines">Engines</a>
+                <a href="#algorithms">Algorithms</a>
+                <a href="#features">Features</a>
+                <a href="#unique">Unique</a>
+                <a href="#roadmap">Roadmap</a>
+            </div>
+        </div>
+    </nav>
+
+    <!-- ═══════════════════════════════════════════════════
+         HERO
+         ═══════════════════════════════════════════════════ -->
+    <header class="hero">
+        <div class="container">
+            <div class="hero-badge">⚙️ Technical Architecture Deep Dive</div>
+            <h1>How <span>AutoAnalytics Pro</span><br>Works Under the Hood</h1>
+            <p>A complete breakdown of the multi-layer engine architecture, optimization algorithms, and unique features that power the most advanced automotive data analysis platform.</p>
+        </div>
+    </header>
+
+    <!-- ═══════════════════════════════════════════════════
+         SECTION 1: SYSTEM ARCHITECTURE
+         ═══════════════════════════════════════════════════ -->
+    <section id="architecture">
+        <div class="container">
+            <div class="section-label blue">SECTION 01</div>
+            <h2 class="reveal">System Architecture</h2>
+            <p class="section-desc reveal reveal-delay-1">
+                AutoAnalytics Pro uses a <strong>5-layer architecture</strong> with a Master–Servant delegation pattern
+                inspired by distributed computing. Each layer is independently optimized with fallback strategies.
+            </p>
+
+            <div class="arch-diagram">
+                <!-- Layer 1: Presentation -->
+                <div class="arch-layer reveal" style="border-left: 3px solid var(--accent-blue);">
+                    <div class="arch-layer-label" style="color: var(--accent-blue);">Layer 1 — Presentation</div>
+                    <div class="arch-layer-title">Streamlit UI + Midnight Pro Theme</div>
+                    <div class="arch-layer-desc">
+                        13 interactive pages rendered with a custom dark glassmorphic theme engine.
+                        CSS variables, SVG icon system, and smooth micro-animations provide a premium feel.
+                    </div>
+                    <div class="arch-modules">
+                        <span class="arch-mod" style="color:#60A5FA; border-color:rgba(59,130,246,0.3); background:rgba(59,130,246,0.08);">app.py</span>
+                        <span class="arch-mod" style="color:#60A5FA; border-color:rgba(59,130,246,0.3); background:rgba(59,130,246,0.08);">theme_manager.py</span>
+                        <span class="arch-mod" style="color:#60A5FA; border-color:rgba(59,130,246,0.3); background:rgba(59,130,246,0.08);">custom.css</span>
+                        <span class="arch-mod" style="color:#60A5FA; border-color:rgba(59,130,246,0.3); background:rgba(59,130,246,0.08);">chart_builder.py</span>
+                    </div>
+                </div>
+
+                <div class="arch-connector reveal">▼ &nbsp;Events & Data&nbsp; ▼</div>
+
+                <!-- Layer 2: Intelligence -->
+                <div class="arch-layer reveal" style="border-left: 3px solid var(--accent-purple);">
+                    <div class="arch-layer-label" style="color: var(--accent-purple);">Layer 2 — Intelligence Engine</div>
+                    <div class="arch-layer-title">Breeze AI + Advanced Engine (Head Master → Vice Masters → Servants)</div>
+                    <div class="arch-layer-desc">
+                        The brain of the system. Breeze AI runs statistical analysis, anomaly detection, and correlation discovery.
+                        The Advanced Engine uses a hierarchical delegation pattern: the <strong>Head Master</strong> coordinates
+                        <strong>Vice Masters</strong> (ML, Forecasting, Data, Chat) who dispatch work to specialized
+                        <strong>Servants</strong> (model trainer, evaluator, plotter, schema extractor, etc.).
+                    </div>
+                    <div class="arch-modules">
+                        <span class="arch-mod" style="color:#A78BFA; border-color:rgba(139,92,246,0.3); background:rgba(139,92,246,0.08);">breeze_engine.py</span>
+                        <span class="arch-mod" style="color:#A78BFA; border-color:rgba(139,92,246,0.3); background:rgba(139,92,246,0.08);">head_master.py</span>
+                        <span class="arch-mod" style="color:#A78BFA; border-color:rgba(139,92,246,0.3); background:rgba(139,92,246,0.08);">vice_master_*.py</span>
+                        <span class="arch-mod" style="color:#A78BFA; border-color:rgba(139,92,246,0.3); background:rgba(139,92,246,0.08);">servant_*.py</span>
+                    </div>
+                </div>
+
+                <div class="arch-connector reveal">▼ &nbsp;Compute Requests&nbsp; ▼</div>
+
+                <!-- Layer 3: Domain -->
+                <div class="arch-layer reveal" style="border-left: 3px solid var(--accent-green);">
+                    <div class="arch-layer-label" style="color: var(--accent-green);">Layer 3 — Domain Specialization</div>
+                    <div class="arch-layer-title">Automotive Intelligence Module</div>
+                    <div class="arch-layer-desc">
+                        44+ column-name patterns for auto-detecting automotive fields (battery health, fuel consumption,
+                        CO₂ emissions, RPM, torque, etc.). NLP-powered smart command parser with fuzzy matching
+                        routes natural-language queries to the correct analysis engine.
+                    </div>
+                    <div class="arch-modules">
+                        <span class="arch-mod" style="color:#34D399; border-color:rgba(16,185,129,0.3); background:rgba(16,185,129,0.08);">automotive.py</span>
+                        <span class="arch-mod" style="color:#34D399; border-color:rgba(16,185,129,0.3); background:rgba(16,185,129,0.08);">detect_columns()</span>
+                        <span class="arch-mod" style="color:#34D399; border-color:rgba(16,185,129,0.3); background:rgba(16,185,129,0.08);">smart_command_parser()</span>
+                        <span class="arch-mod" style="color:#34D399; border-color:rgba(16,185,129,0.3); background:rgba(16,185,129,0.08);">digital_twin_engine.py</span>
+                        <span class="arch-mod" style="color:#34D399; border-color:rgba(16,185,129,0.3); background:rgba(16,185,129,0.08);">causal_sentinel.py</span>
+                    </div>
+                </div>
+
+                <div class="arch-connector reveal">▼ &nbsp;Data Pipeline&nbsp; ▼</div>
+
+                <!-- Layer 4: Data -->
+                <div class="arch-layer reveal" style="border-left: 3px solid var(--accent-amber);">
+                    <div class="arch-layer-label" style="color: var(--accent-amber);">Layer 4 — Data Infrastructure</div>
+                    <div class="arch-layer-title">Chunk Engine + Feather Cache + Data Loader</div>
+                    <div class="arch-layer-desc">
+                        Handles datasets up to 4 GB on 16 GB RAM machines. The Chunk Engine reads large CSVs in streaming
+                        chunks and builds a smart representative sample (head + random middle + tail). Feather Cache
+                        provides fast serialization for intermediate states.
+                    </div>
+                    <div class="arch-modules">
+                        <span class="arch-mod" style="color:#FBBF24; border-color:rgba(245,158,11,0.3); background:rgba(245,158,11,0.08);">chunk_engine.py</span>
+                        <span class="arch-mod" style="color:#FBBF24; border-color:rgba(245,158,11,0.3); background:rgba(245,158,11,0.08);">data_loader.py</span>
+                        <span class="arch-mod" style="color:#FBBF24; border-color:rgba(245,158,11,0.3); background:rgba(245,158,11,0.08);">feather_cache.py</span>
+                    </div>
+                </div>
+
+                <div class="arch-connector reveal">▼ &nbsp;Acceleration&nbsp; ▼</div>
+
+                <!-- Layer 5: Native -->
+                <div class="arch-layer reveal" style="border-left: 3px solid var(--accent-red);">
+                    <div class="arch-layer-label" style="color: var(--accent-red);">Layer 5 — Native Acceleration</div>
+                    <div class="arch-layer-title">C++ Engine + Polars Backend + CacheGuardian</div>
+                    <div class="arch-layer-desc">
+                        Auto-compiles C++ shared libraries (.dll/.so) at first run for 10–30× speed boosts on
+                        row counting, z-score calculations, and column statistics. Polars provides a Rust-backed
+                        secondary acceleration path. CacheGuardian wraps all operations in crash-safe checkpointing
+                        with heartbeat monitoring and atomic writes.
+                    </div>
+                    <div class="arch-modules">
+                        <span class="arch-mod" style="color:#F87171; border-color:rgba(239,68,68,0.3); background:rgba(239,68,68,0.08);">native_accel.py</span>
+                        <span class="arch-mod" style="color:#F87171; border-color:rgba(239,68,68,0.3); background:rgba(239,68,68,0.08);">data_engine.cpp</span>
+                        <span class="arch-mod" style="color:#F87171; border-color:rgba(239,68,68,0.3); background:rgba(239,68,68,0.08);">polars_engine.py</span>
+                        <span class="arch-mod" style="color:#F87171; border-color:rgba(239,68,68,0.3); background:rgba(239,68,68,0.08);">cache_guardian.py</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════
+         SECTION 2: ENGINE DEEP DIVES
+         ═══════════════════════════════════════════════════ -->
+    <section id="engines" style="border-top: 1px solid var(--border-subtle);">
+        <div class="container">
+            <div class="section-label purple">SECTION 02</div>
+            <h2 class="reveal">Engine Deep Dives</h2>
+            <p class="section-desc reveal reveal-delay-1">
+                Three critical engines power every analysis. Each has a multi-tier fallback strategy:
+                <strong>Polars (Rust) → C++ Native → NumPy/SciPy (Python)</strong>.
+            </p>
+
+            <!-- Head Master / Vice Master Pattern -->
+            <div class="card reveal" style="margin-bottom: 2rem;">
+                <h3 style="font-family:var(--font-heading); font-size:1.25rem; margin-bottom:1rem;">
+                    🏛️ The Head Master → Vice Master → Servant Pattern
+                </h3>
+                <p style="color:var(--text-secondary); font-size:0.92rem; margin-bottom:1.5rem;">
+                    Inspired by distributed systems, every complex operation follows a 3-tier delegation hierarchy.
+                    This ensures separation of concerns — orchestration, coordination, and execution are never mixed.
+                </p>
+
+                <div class="hierarchy">
+                    <div class="h-node" style="border-color: rgba(245,158,11,0.4); min-width: 300px;">
+                        <h4 style="color: var(--accent-amber);">🎯 Head Master</h4>
+                        <p>Receives user request, selects the right Vice Master, assembles final result</p>
+                    </div>
+                    <div class="h-arrow">▼</div>
+                    <div class="h-row">
+                        <div class="h-node" style="border-color: rgba(139,92,246,0.4);">
+                            <h4 style="color: var(--accent-purple);">Vice Master: ML</h4>
+                            <p>Preprocessing, split, train, evaluate</p>
+                        </div>
+                        <div class="h-node" style="border-color: rgba(59,130,246,0.4);">
+                            <h4 style="color: var(--accent-blue);">Vice Master: Forecast</h4>
+                            <p>What-if analysis & prediction</p>
+                        </div>
+                        <div class="h-node" style="border-color: rgba(16,185,129,0.4);">
+                            <h4 style="color: var(--accent-green);">Vice Master: Chat</h4>
+                            <p>LLM routing (Gemini / Qwen)</p>
+                        </div>
+                        <div class="h-node" style="border-color: rgba(236,72,153,0.4);">
+                            <h4 style="color: var(--accent-pink);">Vice Master: Data</h4>
+                            <p>Schema extraction & prep</p>
+                        </div>
+                    </div>
+                    <div class="h-arrow">▼</div>
+                    <div class="h-row">
+                        <div class="h-node" style="border-color: var(--border-subtle); min-width: 140px;">
+                            <h4 style="font-size:0.8rem;">Servant: Trainer</h4>
+                        </div>
+                        <div class="h-node" style="border-color: var(--border-subtle); min-width: 140px;">
+                            <h4 style="font-size:0.8rem;">Servant: Evaluator</h4>
+                        </div>
+                        <div class="h-node" style="border-color: var(--border-subtle); min-width: 140px;">
+                            <h4 style="font-size:0.8rem;">Servant: Plotter</h4>
+                        </div>
+                        <div class="h-node" style="border-color: var(--border-subtle); min-width: 140px;">
+                            <h4 style="font-size:0.8rem;">Servant: API Caller</h4>
+                        </div>
+                        <div class="h-node" style="border-color: var(--border-subtle); min-width: 140px;">
+                            <h4 style="font-size:0.8rem;">Servant: Schema</h4>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Performance Benchmarks -->
+            <div class="card reveal" style="margin-bottom: 2rem;">
+                <h3 style="font-family:var(--font-heading); font-size:1.15rem; margin-bottom:0.5rem;">
+                    ⚡ Acceleration Tiers — Performance Benchmarks
+                </h3>
+                <p style="color:var(--text-secondary); font-size:0.85rem; margin-bottom:1.5rem;">
+                    Speed comparison on 1M-row datasets. Each tier is a fallback — the system automatically picks the fastest available.
+                </p>
+                <div class="perf-bar-group">
+                    <div class="perf-row">
+                        <div class="perf-label"><span>C++ Native (data_engine.dll)</span><span>~30× faster</span></div>
+                        <div class="perf-track"><div class="perf-fill" data-width="95" style="background: linear-gradient(90deg, #EF4444, #F97316);"></div></div>
+                    </div>
+                    <div class="perf-row">
+                        <div class="perf-label"><span>Polars (Rust backend)</span><span>~12× faster</span></div>
+                        <div class="perf-track"><div class="perf-fill" data-width="78" style="background: linear-gradient(90deg, #8B5CF6, #A78BFA);"></div></div>
+                    </div>
+                    <div class="perf-row">
+                        <div class="perf-label"><span>NumPy vectorized</span><span>~5× faster</span></div>
+                        <div class="perf-track"><div class="perf-fill" data-width="52" style="background: linear-gradient(90deg, #3B82F6, #60A5FA);"></div></div>
+                    </div>
+                    <div class="perf-row">
+                        <div class="perf-label"><span>Pure Pandas (baseline)</span><span>1×</span></div>
+                        <div class="perf-track"><div class="perf-fill" data-width="15" style="background: linear-gradient(90deg, #475569, #64748B);"></div></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- CacheGuardian -->
+            <div class="card reveal">
+                <h3 style="font-family:var(--font-heading); font-size:1.15rem; margin-bottom:0.5rem;">
+                    🛡️ CacheGuardian — Crash-Safe Analysis Engine
+                </h3>
+                <p style="color:var(--text-secondary); font-size:0.88rem; margin-bottom:1rem; line-height:1.7;">
+                    Every analysis call is wrapped by CacheGuardian, which provides:
+                </p>
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px,1fr)); gap:0.8rem;">
+                    <div style="background:rgba(239,68,68,0.06); border:1px solid rgba(239,68,68,0.15); border-radius:10px; padding:1rem;">
+                        <div style="font-weight:700; font-size:0.9rem; margin-bottom:0.3rem;">💓 Heartbeat Monitor</div>
+                        <div style="font-size:0.8rem; color:var(--text-secondary);">Detects hung processes and auto-recovers from the last checkpoint</div>
+                    </div>
+                    <div style="background:rgba(59,130,246,0.06); border:1px solid rgba(59,130,246,0.15); border-radius:10px; padding:1rem;">
+                        <div style="font-weight:700; font-size:0.9rem; margin-bottom:0.3rem;">🔒 Atomic Writes</div>
+                        <div style="font-size:0.8rem; color:var(--text-secondary);">Write-to-temp then rename — cache files can never be half-written</div>
+                    </div>
+                    <div style="background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.15); border-radius:10px; padding:1rem;">
+                        <div style="font-weight:700; font-size:0.9rem; margin-bottom:0.3rem;">🧬 CRC32 Integrity</div>
+                        <div style="font-size:0.8rem; color:var(--text-secondary);">Every cached result is checksummed — corrupt data is auto-rejected</div>
+                    </div>
+                    <div style="background:rgba(245,158,11,0.06); border:1px solid rgba(245,158,11,0.15); border-radius:10px; padding:1rem;">
+                        <div style="font-weight:700; font-size:0.9rem; margin-bottom:0.3rem;">📸 Crash Dumps</div>
+                        <div style="font-size:0.8rem; color:var(--text-secondary);">On failure, full state is serialized to crash_dump/ for debugging</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════
+         SECTION 3: ALGORITHMS
+         ═══════════════════════════════════════════════════ -->
+    <section id="algorithms" style="border-top: 1px solid var(--border-subtle);">
+        <div class="container">
+            <div class="section-label green">SECTION 03</div>
+            <h2 class="reveal">Core Algorithms</h2>
+            <p class="section-desc reveal reveal-delay-1">
+                The algorithms behind each analysis feature — from anomaly detection to ML training to narrative generation.
+            </p>
+
+            <!-- Breeze AI Analysis Pipeline -->
+            <h3 class="reveal" style="font-family:var(--font-heading); font-size:1.3rem; margin-bottom:0.5rem;">
+                🤖 Breeze AI — Full Analysis Pipeline
+            </h3>
+            <p class="reveal" style="color:var(--text-secondary); font-size:0.9rem; margin-bottom:1rem;">
+                One-click analysis that runs 6 sub-engines and shares intermediate results to avoid redundant computation.
+            </p>
+            <div class="algo-flow reveal">
+                <div class="algo-step">
+                    <div class="algo-step-num">01</div>
+                    <h4 style="color:var(--accent-blue);">Statistical Summary</h4>
+                    <p>Generates plain-English descriptions of every column's distribution, missing values, duplicates, and variance. Uses <code>coefficient of variation</code> to flag volatile columns.</p>
+                </div>
+                <div class="algo-step">
+                    <div class="algo-step-num">02</div>
+                    <h4 style="color:var(--accent-purple);">Correlation Discovery</h4>
+                    <p>Pearson correlation matrix with <code>scipy.stats.pearsonr</code> for p-value significance testing. Pairs with |r| ≥ 0.4 are classified as Moderate/Strong/Very Strong.</p>
+                </div>
+                <div class="algo-step">
+                    <div class="algo-step-num">03</div>
+                    <h4 style="color:var(--accent-red);">Anomaly Detection</h4>
+                    <p>Dual-method: <code>Z-Score > 3σ</code> per column + <code>Isolation Forest</code> (100 trees, 5% contamination) for multivariate outliers. Smart downsampling at 50K rows.</p>
+                </div>
+                <div class="algo-step">
+                    <div class="algo-step-num">04</div>
+                    <h4 style="color:var(--accent-green);">Insight Generation</h4>
+                    <p>Rule-based engine analyzing skewness (|skew| > 1), kurtosis (> 3), zero-inflation (> 50% zeros), and value concentration to surface non-obvious patterns.</p>
+                </div>
+                <div class="algo-step">
+                    <div class="algo-step-num">05</div>
+                    <h4 style="color:var(--accent-amber);">Chart Suggestions</h4>
+                    <p>Recommends optimal chart types based on column cardinality, data types, and pre-computed correlation strength. E.g., high-correlation pairs → scatter; low-cardinality → pie.</p>
+                </div>
+                <div class="algo-step">
+                    <div class="algo-step-num">06</div>
+                    <h4 style="color:var(--accent-cyan);">Data Quality Score</h4>
+                    <p>Weighted composite: <code>Completeness×0.4 + Uniqueness×0.2 + Consistency×0.2 + Validity×0.2</code>. Consistency penalizes outlier percentage; validity checks mis-typed string columns.</p>
+                </div>
+            </div>
+
+            <div style="height:3rem;"></div>
+
+            <!-- ML Playground Pipeline -->
+            <h3 class="reveal" style="font-family:var(--font-heading); font-size:1.3rem; margin-bottom:0.5rem;">
+                🚀 ML Playground — Training Pipeline
+            </h3>
+            <p class="reveal" style="color:var(--text-secondary); font-size:0.9rem; margin-bottom:1rem;">
+                Zero-code AutoML with automatic problem type detection and visual evaluation.
+            </p>
+            <div class="algo-flow reveal">
+                <div class="algo-step">
+                    <div class="algo-step-num">01</div>
+                    <h4 style="color:var(--accent-blue);">Preprocessing</h4>
+                    <p>Numeric NaN → column median. Categoricals → <code>pd.factorize()</code> with stored inverse mappings. Target NaN rows dropped.</p>
+                </div>
+                <div class="algo-step">
+                    <div class="algo-step-num">02</div>
+                    <h4 style="color:var(--accent-purple);">Auto-Detection</h4>
+                    <p>Heuristic: if target has ≤20 unique values AND uniqueness ratio < 5%, it's classification. Non-numeric targets are always classification. Otherwise regression.</p>
+                </div>
+                <div class="algo-step">
+                    <div class="algo-step-num">03</div>
+                    <h4 style="color:var(--accent-green);">Model Training</h4>
+                    <p>3 algorithms: <code>Random Forest</code>, <code>HistGradient Boosting</code>, <code>Linear/Logistic</code>. Each auto-selects regressor/classifier variant. Parallel fitting with n_jobs=-1.</p>
+                </div>
+                <div class="algo-step">
+                    <div class="algo-step-num">04</div>
+                    <h4 style="color:var(--accent-amber);">Visual Evaluation</h4>
+                    <p>Regression: R², MAE, RMSE + actual-vs-predicted scatter + residuals plot. Classification: accuracy, precision, recall, F1 + confusion matrix + ROC curve.</p>
+                </div>
+            </div>
+
+            <div style="height:3rem;"></div>
+
+            <!-- Chunk Engine -->
+            <h3 class="reveal" style="font-family:var(--font-heading); font-size:1.3rem; margin-bottom:0.5rem;">
+                📦 Chunk Engine — Large File Strategy
+            </h3>
+            <div class="code-block reveal">
+                <span class="cmt"># Strategy for 4GB CSV on 16GB RAM machine</span><br><br>
+                <span class="cmt"># Step 1: Fast row count (C++ native byte-scan ~30× vs Python)</span><br>
+                total_rows = <span class="fn">native_row_count</span>(raw_bytes) &nbsp; <span class="cmt"># ~0.3s for 4GB</span><br><br>
+                <span class="cmt"># Step 2: Smart representative sample</span><br>
+                sample = <span class="fn">concat</span>([<br>
+                &nbsp;&nbsp;&nbsp;&nbsp;head_chunk, &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="cmt"># First 50K rows (captures headers/early data)</span><br>
+                &nbsp;&nbsp;&nbsp;&nbsp;random_middles, &nbsp;&nbsp;<span class="cmt"># Random chunks from middle (captures variety)</span><br>
+                &nbsp;&nbsp;&nbsp;&nbsp;tail_chunk &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="cmt"># Last 50K rows (captures recent data)</span><br>
+                ]) &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="cmt"># → 200K rows, ~15 seconds, zero crash risk</span>
+            </div>
+        </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════
+         SECTION 4: ALL FEATURES
+         ═══════════════════════════════════════════════════ -->
+    <section id="features" style="border-top: 1px solid var(--border-subtle);">
+        <div class="container">
+            <div class="section-label amber">SECTION 04</div>
+            <h2 class="reveal">All 13 Features</h2>
+            <p class="section-desc reveal reveal-delay-1">
+                Every page in the platform, what it does, and the technology powering it.
+            </p>
+
+            <div class="feature-grid">
+                <!-- 1 -->
+                <div class="card feature-card reveal">
+                    <div class="feature-icon" style="background:rgba(59,130,246,0.15);">📊</div>
+                    <h3>Dashboard Builder</h3>
+                    <p>Power BI-style multi-chart dashboards. 8+ chart types (bar, line, scatter, pie, box, heatmap, area, violin). Custom axes, aggregations, color groupings, and real-time preview.</p>
+                    <span class="feature-tag" style="background:rgba(59,130,246,0.15); color:#60A5FA;">Plotly + chart_builder.py</span>
+                </div>
+                <!-- 2 -->
+                <div class="card feature-card reveal reveal-delay-1">
+                    <div class="feature-icon" style="background:rgba(16,185,129,0.15);">🔍</div>
+                    <h3>Data Explorer</h3>
+                    <p>Column profiling, type detection, distribution analysis, missing value heatmaps, and one-click data cleaning (drop NaN, remove duplicates, fix types, handle outliers).</p>
+                    <span class="feature-tag" style="background:rgba(16,185,129,0.15); color:#34D399;">Pandas + SciPy</span>
+                </div>
+                <!-- 3 -->
+                <div class="card feature-card reveal reveal-delay-2">
+                    <div class="feature-icon" style="background:rgba(239,68,68,0.15);">🚗</div>
+                    <h3>Vehicle Analytics</h3>
+                    <p>5 specialized analyzers: fuel efficiency, EV battery health, reliability scoring, emissions profiling, and engine performance curves. Auto-detects relevant columns from 44+ patterns.</p>
+                    <span class="feature-tag" style="background:rgba(239,68,68,0.15); color:#F87171;">automotive.py + fuzzy matching</span>
+                </div>
+                <!-- 4 -->
+                <div class="card feature-card reveal reveal-delay-3">
+                    <div class="feature-icon" style="background:rgba(139,92,246,0.15);">🤖</div>
+                    <h3>Breeze AI</h3>
+                    <p>One-click full dataset analysis: summary, correlations, anomaly detection (IsolationForest + Z-Score), insight generation, chart suggestions, and composite data quality scoring.</p>
+                    <span class="feature-tag" style="background:rgba(139,92,246,0.15); color:#A78BFA;">breeze_engine.py + sklearn</span>
+                </div>
+                <!-- 5 -->
+                <div class="card feature-card reveal">
+                    <div class="feature-icon" style="background:rgba(249,115,22,0.15);">🛠️</div>
+                    <h3>Smart Data Fixer</h3>
+                    <p>Fixes severely broken datasets: wrong delimiters, mis-typed columns, structural issues (single-column CSVs), and encoding problems. Auto-repair with before/after preview.</p>
+                    <span class="feature-tag" style="background:rgba(249,115,22,0.15); color:#FB923C;">Regex + heuristic repair</span>
+                </div>
+                <!-- 6 -->
+                <div class="card feature-card reveal reveal-delay-1">
+                    <div class="feature-icon" style="background:rgba(236,72,153,0.15);">🔗</div>
+                    <h3>Data Blender</h3>
+                    <p>Cross-domain dataset merging. Upload a secondary dataset and join on shared columns (inner, left, right, outer). Preview merged result before committing.</p>
+                    <span class="feature-tag" style="background:rgba(236,72,153,0.15); color:#F472B6;">Pandas merge engine</span>
+                </div>
+                <!-- 7 -->
+                <div class="card feature-card reveal reveal-delay-2">
+                    <div class="feature-icon" style="background:rgba(99,102,241,0.15);">🔮</div>
+                    <h3>What-If Forecasting</h3>
+                    <p>Predict future outcomes by tweaking a modifier variable. Linear regression model trained on your data, then re-predicted with user-adjusted inputs. Visual before/after comparison.</p>
+                    <span class="feature-tag" style="background:rgba(99,102,241,0.15); color:#818CF8;">LinearRegression + Plotly</span>
+                </div>
+                <!-- 8 -->
+                <div class="card feature-card reveal reveal-delay-3">
+                    <div class="feature-icon" style="background:rgba(34,211,238,0.15);">💬</div>
+                    <h3>Data Chat</h3>
+                    <p>Natural-language queries about your dataset. Dual-engine: Gemini API (cloud) or local Qwen 0.5B model. Only schema is sent to the LLM — raw data never leaves your machine.</p>
+                    <span class="feature-tag" style="background:rgba(34,211,238,0.15); color:#22D3EE;">Gemini / Qwen + privacy-first schema</span>
+                </div>
+                <!-- 9 -->
+                <div class="card feature-card reveal">
+                    <div class="feature-icon" style="background:rgba(245,158,11,0.15);">🚀</div>
+                    <h3>ML Playground</h3>
+                    <p>Zero-code AutoML sandbox. Choose target, features, and algorithm. Auto-detects regression vs classification. Real-time prediction sandbox with inverse category mappings.</p>
+                    <span class="feature-tag" style="background:rgba(245,158,11,0.15); color:#FBBF24;">sklearn + advanced_engine</span>
+                </div>
+                <!-- 10 -->
+                <div class="card feature-card reveal reveal-delay-1">
+                    <div class="feature-icon" style="background:rgba(16,185,129,0.15);">🧬</div>
+                    <h3>Feature Detective</h3>
+                    <p>Auto-classifies every column into granular types (continuous, ordinal, binary, free text, datetime string, ID/key) and assigns roles (target, feature, metadata, identifier).</p>
+                    <span class="feature-tag" style="background:rgba(16,185,129,0.15); color:#34D399;">Heuristic type inference</span>
+                </div>
+                <!-- 11 -->
+                <div class="card feature-card reveal reveal-delay-2">
+                    <div class="feature-icon" style="background:rgba(34,211,238,0.15);">🎭</div>
+                    <h3>Data Story Director ✨</h3>
+                    <p>Auto-generates a cinematic, chapter-by-chapter narrative from your data's statistics. Drama scores, outlier reveals, pattern discovery — a feature no other analytics tool has.</p>
+                    <span class="feature-tag" style="background:rgba(34,211,238,0.15); color:#22D3EE;">UNIQUE — Algorithmic narrative</span>
+                </div>
+                <!-- 12 -->
+                <div class="card feature-card reveal reveal-delay-3">
+                    <div class="feature-icon" style="background:rgba(34,211,238,0.15);">🌀</div>
+                    <h3>Digital Twin Simulator</h3>
+                    <p>Interactive telemetry replay with live counterfactual physics mutation. Tweak mass, temp, and aggression to see real-time deviations.</p>
+                    <span class="feature-tag" style="background:rgba(34,211,238,0.15); color:#22D3EE;">State-space Physics Engine</span>
+                </div>
+                <!-- 13 -->
+                <div class="card feature-card reveal">
+                    <div class="feature-icon" style="background:rgba(244,63,94,0.15);">🛡️</div>
+                    <h3>Autonomous Fleet Sentinel</h3>
+                    <p>Finds true root causes among cascading alerts. Time-lagged Granger-causal DAG visualization with automated step-by-step diagnostic playbooks.</p>
+                    <span class="feature-tag" style="background:rgba(244,63,94,0.15); color:#F43F5E;">Granger Causality</span>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════
+         SECTION 5: UNIQUE FEATURE DEEP DIVE
+         ═══════════════════════════════════════════════════ -->
+    <section id="unique" style="border-top: 1px solid var(--border-subtle);">
+        <div class="container">
+            <div class="section-label cyan">SECTION 05</div>
+            <h2 class="reveal">What Makes Us Unique</h2>
+            <p class="section-desc reveal reveal-delay-1">
+                Features and architectural decisions that no competitor — Tableau, Power BI, Looker, or Julius — offers.
+            </p>
+
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(350px, 1fr)); gap:1.25rem;">
+
+                <div class="card reveal" style="border-left: 3px solid var(--accent-cyan);">
+                    <h3 style="font-family:var(--font-heading); color:var(--accent-cyan); font-size:1.1rem; margin-bottom:0.5rem;">
+                        🎭 Data Story Director
+                    </h3>
+                    <p style="font-size:0.88rem; color:var(--text-secondary); line-height:1.7; margin-bottom:0.8rem;">
+                        No analytics platform auto-generates a <strong>cinematic narrative</strong> with chapter structure
+                        (Prologue → Rising Action → Climax → Resolution), drama scoring, and vivid prose. Our algorithmic
+                        narrative engine uses template interpolation driven by statistical signals — no LLM required.
+                    </p>
+                    <div style="font-family:var(--font-mono); font-size:0.72rem; color:var(--text-muted); padding:0.6rem; background:rgba(0,0,0,0.3); border-radius:6px;">
+                        Correlation > 0.8 → "A powerful alliance was discovered..."<br>
+                        Z-score > 3σ → "But not everything follows the rules..."<br>
+                        KMeans clusters → "Beneath the surface, {k} tribes emerge..."
+                    </div>
+                </div>
+
+                <div class="card reveal reveal-delay-1" style="border-left: 3px solid var(--accent-red);">
+                    <h3 style="font-family:var(--font-heading); color:var(--accent-red); font-size:1.1rem; margin-bottom:0.5rem;">
+                        ⚡ Auto-Compiled C++ Backend
+                    </h3>
+                    <p style="font-size:0.88rem; color:var(--text-secondary); line-height:1.7; margin-bottom:0.8rem;">
+                        On first run, embedded C++ source code is <strong>auto-compiled</strong> into a native DLL/SO
+                        using whatever compiler is available (MSVC, GCC, Clang). Auto-detects 32/64-bit Python and matches
+                        compilation flags. Falls back gracefully to Python if no compiler exists.
+                    </p>
+                    <div style="font-family:var(--font-mono); font-size:0.72rem; color:var(--text-muted); padding:0.6rem; background:rgba(0,0,0,0.3); border-radius:6px;">
+                        Row count: C++ byte-scan → ~30× vs Python<br>
+                        Z-scores: C++ SIMD path → ~10× vs SciPy<br>
+                        Column stats: C++ batch → ~15× vs Pandas
+                    </div>
+                </div>
+
+                <div class="card reveal reveal-delay-2" style="border-left: 3px solid var(--accent-purple);">
+                    <h3 style="font-family:var(--font-heading); color:var(--accent-purple); font-size:1.1rem; margin-bottom:0.5rem;">
+                        🏛️ Head Master–Servant Architecture
+                    </h3>
+                    <p style="font-size:0.88rem; color:var(--text-secondary); line-height:1.7;">
+                        No analytics tool uses a <strong>3-tier delegation pattern</strong> for ML pipelines.
+                        Head Master orchestrates, Vice Masters coordinate domain logic, Servants execute atomic tasks.
+                        Adding new algorithms means adding one Servant file — zero changes to orchestration.
+                    </p>
+                </div>
+
+                <div class="card reveal reveal-delay-3" style="border-left: 3px solid var(--accent-green);">
+                    <h3 style="font-family:var(--font-heading); color:var(--accent-green); font-size:1.1rem; margin-bottom:0.5rem;">
+                        🛡️ Crash-Safe CacheGuardian
+                    </h3>
+                    <p style="font-size:0.88rem; color:var(--text-secondary); line-height:1.7;">
+                        Every analysis is wrapped in a heartbeat-monitored, crash-safe execution shell.
+                        If the process dies mid-computation, the state is auto-dumped. On restart, it recovers
+                        from the last checkpoint — <strong>no work is ever lost</strong>.
+                    </p>
+                </div>
+
+                <div class="card reveal" style="border-left: 3px solid var(--accent-amber);">
+                    <h3 style="font-family:var(--font-heading); color:var(--accent-amber); font-size:1.1rem; margin-bottom:0.5rem;">
+                        🔐 Privacy-First LLM Architecture
+                    </h3>
+                    <p style="font-size:0.88rem; color:var(--text-secondary); line-height:1.7;">
+                        Data Chat sends only the <strong>schema</strong> (column names, types, stats) to the LLM — 
+                        never raw data. For maximum privacy, the local Qwen model runs entirely on your machine
+                        with zero network calls.
+                    </p>
+                </div>
+
+                <div class="card reveal reveal-delay-1" style="border-left: 3px solid var(--accent-blue);">
+                    <h3 style="font-family:var(--font-heading); color:var(--accent-blue); font-size:1.1rem; margin-bottom:0.5rem;">
+                        📦 4GB Dataset Support
+                    </h3>
+                    <p style="font-size:0.88rem; color:var(--text-secondary); line-height:1.7;">
+                        The Chunk Engine handles files up to 4 GB on 16 GB RAM. Smart sampling takes head + random
+                        middle + tail to create a statistically representative 200K-row slice in ~15 seconds.
+                        All analytics pages work identically on the sample.
+                    </p>
+                </div>
+
+                <div class="card reveal reveal-delay-2" style="border-left: 3px solid var(--accent-cyan);">
+                    <h3 style="font-family:var(--font-heading); color:var(--accent-cyan); font-size:1.1rem; margin-bottom:0.5rem;">
+                        🌀 Digital Twin Simulator
+                    </h3>
+                    <p style="font-size:0.88rem; color:var(--text-secondary); line-height:1.7; margin-bottom:0.8rem;">
+                        Combines real-time telemetry replay with dynamic HUD gauge animation and a <strong>Live Counterfactual Physics Mutation Engine</strong>. Computes live state-space physics differential equations side-by-side with original telemetry to forecast outcomes. No other tool has this.
+                    </p>
+                </div>
+
+                <div class="card reveal reveal-delay-3" style="border-left: 3px solid var(--accent-red);">
+                    <h3 style="font-family:var(--font-heading); color:var(--accent-red); font-size:1.1rem; margin-bottom:0.5rem;">
+                        🛡️ Autonomous Fleet Sentinel
+                    </h3>
+                    <p style="font-size:0.88rem; color:var(--text-secondary); line-height:1.7; margin-bottom:0.8rem;">
+                        Synthesizes a time-lagged <strong>Granger Causality Directed Acyclic Graph (DAG)</strong> across continuous telemetry. Distinguishes true root causes from downstream cascading symptoms, and outputs automated step-by-step physical repair playbooks.
+                    </p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════
+         SECTION 6: PRODUCTION ROADMAP
+         ═══════════════════════════════════════════════════ -->
+    <section id="roadmap" style="border-top: 1px solid var(--border-subtle);">
+        <div class="container">
+            <div class="section-label pink">SECTION 06</div>
+            <h2 class="reveal">Production Roadmap</h2>
+            <p class="section-desc reveal reveal-delay-1">
+                How every feature will be enhanced when AutoAnalytics Pro reaches full market production.
+            </p>
+
+            <div class="timeline reveal">
+
+                <div class="tl-item">
+                    <div class="tl-dot" style="border-color: var(--accent-blue);"></div>
+                    <div class="tl-badge" style="background:rgba(59,130,246,0.15); color:#60A5FA;">Phase 1 — Foundation</div>
+                    <h4>Multi-Tenant Cloud Deployment</h4>
+                    <p>Migrate from local Streamlit to a containerized (Docker + Kubernetes) cloud deployment with user authentication, role-based access, and team workspaces. SSO via OAuth2 / SAML. Auto-scaling compute nodes for concurrent analysis.</p>
+                </div>
+
+                <div class="tl-item">
+                    <div class="tl-dot" style="border-color: var(--accent-purple);"></div>
+                    <div class="tl-badge" style="background:rgba(139,92,246,0.15); color:#A78BFA;">Phase 2 — Intelligence</div>
+                    <h4>GPU-Accelerated ML + Deep Learning</h4>
+                    <p>Expand ML Playground to include neural networks (PyTorch), XGBoost with GPU training, and AutoML hyperparameter tuning (Optuna). Add time-series models (Prophet, LSTM) to Forecasting. Target: training a 10M-row model in under 60 seconds.</p>
+                </div>
+
+                <div class="tl-item">
+                    <div class="tl-dot" style="border-color: var(--accent-green);"></div>
+                    <div class="tl-badge" style="background:rgba(16,185,129,0.15); color:#34D399;">Phase 3 — Real-Time</div>
+                    <h4>Live Data Connectors & Streaming</h4>
+                    <p>Direct connectors to OBD-II dongles, CAN bus, fleet telemetry APIs (Geotab, Samsara), and cloud databases (Snowflake, BigQuery, S3). Real-time streaming dashboards with WebSocket push updates. Automated alert pipelines for anomaly thresholds.</p>
+                </div>
+
+                <div class="tl-item">
+                    <div class="tl-dot" style="border-color: var(--accent-amber);"></div>
+                    <div class="tl-badge" style="background:rgba(245,158,11,0.15); color:#FBBF24;">Phase 4 — Collaboration</div>
+                    <h4>Team Analytics & Report Studio</h4>
+                    <p>Shared dashboards, comment threads on charts, version-controlled datasets, and a drag-and-drop Report Studio for creating branded PDF/HTML reports. Data Story Director will support custom narrative templates, company branding, and scheduled auto-generation (daily/weekly digest emails).</p>
+                </div>
+
+                <div class="tl-item">
+                    <div class="tl-dot" style="border-color: var(--accent-red);"></div>
+                    <div class="tl-badge" style="background:rgba(239,68,68,0.15); color:#F87171;">Phase 5 — Enterprise</div>
+                    <h4>Enterprise API & SDK</h4>
+                    <p>REST API for programmatic access to all analysis engines. Python SDK for embedding Breeze AI and ML Playground into CI/CD pipelines. Webhook integrations for Slack, Teams, and Jira. SOC 2 Type II compliance and audit logging.</p>
+                </div>
+
+                <div class="tl-item">
+                    <div class="tl-dot" style="border-color: var(--accent-cyan);"></div>
+                    <div class="tl-badge" style="background:rgba(34,211,238,0.15); color:#22D3EE;">Phase 6 — AI-Native</div>
+                    <h4>Autonomous Analysis Agent</h4>
+                    <p>An AI agent that autonomously explores your dataset — testing hypotheses, discovering patterns, and writing full analysis reports with zero human prompting. The Data Story Director evolves into a multi-modal storyteller with voice narration, animated chart transitions, and interactive "choose your own analysis" branching paths.</p>
+                </div>
+
+            </div>
+
+            <!-- Enhancement Table -->
+            <div class="card reveal" style="margin-top: 2rem; overflow-x: auto;">
+                <h3 style="font-family:var(--font-heading); font-size:1.15rem; margin-bottom:1rem;">
+                    Feature Enhancement Matrix
+                </h3>
+                <table style="width:100%; border-collapse:collapse; font-size:0.82rem;">
+                    <thead>
+                        <tr style="border-bottom:1px solid var(--border-subtle);">
+                            <th style="text-align:left; padding:0.6rem; color:var(--text-secondary); font-weight:600;">Feature</th>
+                            <th style="text-align:left; padding:0.6rem; color:var(--text-secondary); font-weight:600;">Current (v1.2)</th>
+                            <th style="text-align:left; padding:0.6rem; color:var(--text-secondary); font-weight:600;">Production (v2.0)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr style="border-bottom:1px solid rgba(255,255,255,0.03);">
+                            <td style="padding:0.6rem; font-weight:600;">Dashboard</td>
+                            <td style="padding:0.6rem; color:var(--text-secondary);">8 chart types, single page</td>
+                            <td style="padding:0.6rem; color:var(--accent-green);">20+ chart types, multi-page, shareable URLs, scheduled exports</td>
+                        </tr>
+                        <tr style="border-bottom:1px solid rgba(255,255,255,0.03);">
+                            <td style="padding:0.6rem; font-weight:600;">ML Playground</td>
+                            <td style="padding:0.6rem; color:var(--text-secondary);">3 algorithms, CPU only</td>
+                            <td style="padding:0.6rem; color:var(--accent-green);">10+ algorithms, GPU training, AutoML tuning, model registry</td>
+                        </tr>
+                        <tr style="border-bottom:1px solid rgba(255,255,255,0.03);">
+                            <td style="padding:0.6rem; font-weight:600;">Data Chat</td>
+                            <td style="padding:0.6rem; color:var(--text-secondary);">Gemini + local Qwen (schema only)</td>
+                            <td style="padding:0.6rem; color:var(--accent-green);">Multi-LLM router, SQL generation, chart-from-question, voice input</td>
+                        </tr>
+                        <tr style="border-bottom:1px solid rgba(255,255,255,0.03);">
+                            <td style="padding:0.6rem; font-weight:600;">Story Director</td>
+                            <td style="padding:0.6rem; color:var(--text-secondary);">6 chapters, algorithmic narrative</td>
+                            <td style="padding:0.6rem; color:var(--accent-green);">Custom templates, PDF export, voice narration, animated transitions</td>
+                        </tr>
+                        <tr style="border-bottom:1px solid rgba(255,255,255,0.03);">
+                            <td style="padding:0.6rem; font-weight:600;">Data Sources</td>
+                            <td style="padding:0.6rem; color:var(--text-secondary);">CSV, Excel, JSON upload</td>
+                            <td style="padding:0.6rem; color:var(--accent-green);">Live OBD-II, CAN bus, fleet APIs, databases, S3, streaming</td>
+                        </tr>
+                        <tr style="border-bottom:1px solid rgba(255,255,255,0.03);">
+                            <td style="padding:0.6rem; font-weight:600;">Digital Twin</td>
+                            <td style="padding:0.6rem; color:var(--text-secondary);">Interactive sliders, static update</td>
+                            <td style="padding:0.6rem; color:var(--accent-green);">Live real-time feed, 3D vehicle render, digital twin auto-calibration</td>
+                        </tr>
+                        <tr style="border-bottom:1px solid rgba(255,255,255,0.03);">
+                            <td style="padding:0.6rem; font-weight:600;">Fleet Sentinel</td>
+                            <td style="padding:0.6rem; color:var(--text-secondary);">Granger DAG, static thresholds</td>
+                            <td style="padding:0.6rem; color:var(--accent-green);">Causal discovery on the fly, automated fleet OTA updates</td>
+                        </tr>
+                        <tr>
+                            <td style="padding:0.6rem; font-weight:600;">Deployment</td>
+                            <td style="padding:0.6rem; color:var(--text-secondary);">Local Streamlit</td>
+                            <td style="padding:0.6rem; color:var(--accent-green);">Docker + K8s, SSO, RBAC, SOC 2, auto-scaling</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </section>
+
+    <!-- FOOTER -->
+    <footer>
+        <div class="container">
+            <p>AutoAnalytics Pro — Architecture Documentation v1.3<br>
+            <span style="color:var(--accent-blue);">Built with Streamlit • Plotly • scikit-learn • SciPy • Polars • C++ Native Acceleration</span></p>
+        </div>
+    </footer>
+
+    <!-- ═══════════════════════════════════════════════════
+         JAVASCRIPT — Scroll Reveal + Perf Bar Animations
+         ═══════════════════════════════════════════════════ -->
+    <script>
+        // Intersection Observer for reveal animations
+        const observer = new IntersectionObserver((entries) => {
+            entries.forEach(entry => {
+                if (entry.isIntersecting) {
+                    entry.target.classList.add('visible');
+
+                    // Animate performance bars inside this element
+                    entry.target.querySelectorAll('.perf-fill').forEach(bar => {
+                        const w = bar.getAttribute('data-width');
+                        if (w) bar.style.width = w + '%';
+                    });
+                }
+            });
+        }, { threshold: 0.1, rootMargin: '0px 0px -50px 0px' });
+
+        document.querySelectorAll('.reveal').forEach(el => observer.observe(el));
+
+        // Also handle perf bars in already-visible cards
+        document.querySelectorAll('.perf-fill').forEach(bar => {
+            const parent = bar.closest('.reveal');
+            if (parent && parent.classList.contains('visible')) {
+                bar.style.width = bar.getAttribute('data-width') + '%';
+            }
+        });
+
+        // Smooth nav highlighting
+        const navLinks = document.querySelectorAll('.nav-links a');
+        const sections = document.querySelectorAll('section[id]');
+
+        window.addEventListener('scroll', () => {
+            let current = '';
+            sections.forEach(sec => {
+                if (window.scrollY >= sec.offsetTop - 200) current = sec.id;
+            });
+            navLinks.forEach(link => {
+                link.style.color = link.getAttribute('href') === '#' + current
+                    ? 'var(--text-primary)' : '';
+                link.style.background = link.getAttribute('href') === '#' + current
+                    ? 'rgba(255,255,255,0.05)' : '';
+            });
+        });
+    </script>
+
+</body>
+</html>
