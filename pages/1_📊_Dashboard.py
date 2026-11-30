@@ -8,6 +8,7 @@ import os, sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from utils.chart_builder import create_chart, suggest_chart_type, CHART_SUGGESTIONS, create_correlation_heatmap
+from utils.duckdb_engine import compute_numeric_kpis_duckdb, register_table
 from utils.theme_manager import apply_theme, get_current_theme, icon, render_sidebar_brand
 from utils.session_manager import track_change
 
@@ -29,6 +30,17 @@ if st.session_state.get('df') is None:
     st.stop()
 
 df = st.session_state.df
+if not st.session_state.get("parquet_path") or not st.session_state.get("dataset_hash"):
+    _pq, _dh = register_table(
+        df,
+        table_name="dataset",
+        dataset_name=st.session_state.get("dataset_name") or "dataset",
+    )
+    st.session_state.parquet_path = _pq
+    st.session_state.dataset_hash = _dh
+
+parquet_path = st.session_state.get("parquet_path")
+dataset_hash = st.session_state.get("dataset_hash") or ""
 numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
 categorical_cols = df.select_dtypes(include=['object', 'category', 'string']).columns.tolist()
 all_cols = df.columns.tolist()
@@ -36,28 +48,32 @@ all_cols = df.columns.tolist()
 st.markdown("---")
 
 # ══════════════════════════════════════════════════════
-# KPI Metrics Row — isolated fragment
+# KPI Metrics Row — parallel isolated fragment (DuckDB)
 # ══════════════════════════════════════════════════════
 
-@st.fragment
+@st.fragment(parallel=True)
 def render_kpi_metrics():
     st.markdown(f'### {icon("trend_up", t["accent_primary"])} Key Metrics', unsafe_allow_html=True)
     if numeric_cols:
-        kpi_cols = st.columns(min(len(numeric_cols), 5))
-        for i, col in enumerate(numeric_cols[:5]):
-            with kpi_cols[i]:
-                st.metric(
-                    label=col.replace('_', ' ').title(),
-                    value=f"{df[col].mean():,.2f}",
-                    delta=f"σ {df[col].std():,.2f}",
-                    help=f"Mean ± Std Dev of {col}"
-                )
+        metrics = compute_numeric_kpis_duckdb(
+            parquet_path, dataset_hash, tuple(numeric_cols), _df_fallback=df
+        )
+        if metrics:
+            kpi_cols = st.columns(len(metrics))
+            for i, m in enumerate(metrics):
+                with kpi_cols[i]:
+                    st.metric(
+                        label=m['col'].replace('_', ' ').title(),
+                        value=f"{m['mean']:,.2f}",
+                        delta=f"σ {m['std']:,.2f}",
+                        help=f"Mean ± Std Dev of {m['col']} (DuckDB)",
+                    )
 
 render_kpi_metrics()
 st.markdown("---")
 
 # ══════════════════════════════════════════════════════
-# Chart Builder — isolated fragment
+# Chart Builder — isolated fragment + st.form batching
 # ══════════════════════════════════════════════════════
 
 @st.fragment
@@ -86,40 +102,72 @@ def render_chart_builder():
 
     for idx, config in enumerate(st.session_state.chart_configs):
         with st.container():
-            st.markdown(f"#### Chart #{idx + 1}")
-
-            conf_cols = st.columns([2, 2, 2, 1.5, 1.5, 1])
-
-            with conf_cols[0]:
-                x_col = st.selectbox(
-                    "X-Axis", all_cols, key=f"x_{idx}",
-                    index=min(idx, len(all_cols)-1) if all_cols else 0
-                )
-
-            with conf_cols[1]:
-                y_options = ['None'] + numeric_cols
-                y_col = st.selectbox("Y-Axis", y_options, key=f"y_{idx}",
-                                     index=min(1, len(y_options)-1))
-                y_col = None if y_col == 'None' else y_col
-
-            with conf_cols[2]:
-                chart_type = st.selectbox("Chart Type", chart_types, key=f"type_{idx}")
-
-            with conf_cols[3]:
-                agg = st.selectbox("Aggregation", agg_options, key=f"agg_{idx}")
-
-            with conf_cols[4]:
-                color_options = ['None'] + categorical_cols
-                color_col = st.selectbox("Color By", color_options, key=f"color_{idx}")
-                color_col = None if color_col == 'None' else color_col
-
-            with conf_cols[5]:
-                st.markdown("<br>", unsafe_allow_html=True)
-                if st.button("🗑️", key=f"del_{idx}"):
+            hdr_col, del_col = st.columns([10, 1])
+            with hdr_col:
+                st.markdown(f"#### Chart #{idx + 1}")
+            with del_col:
+                if st.button("🗑️", key=f"del_{idx}", help="Remove chart widget"):
                     if len(st.session_state.chart_configs) > 1:
                         st.session_state.chart_configs.pop(idx)
                         track_change()
                         st.rerun()
+
+            default_x = config.get("x_col", all_cols[min(idx, len(all_cols) - 1)] if all_cols else None)
+            y_options = ['None'] + numeric_cols
+            default_y = config.get("y_col") or ('None' if len(y_options) == 1 else y_options[min(1, len(y_options) - 1)])
+            default_type = config.get("chart_type", chart_types[0])
+            default_agg = config.get("agg", agg_options[0])
+            color_options = ['None'] + categorical_cols
+            default_color = config.get("color_col") or 'None'
+
+            with st.form(key=f"chart_config_form_{idx}", border=False):
+                conf_cols = st.columns([2, 2, 2, 1.5, 1.5, 1.3])
+                with conf_cols[0]:
+                    sel_x = st.selectbox(
+                        "X-Axis", all_cols, key=f"x_{idx}",
+                        index=all_cols.index(default_x) if default_x in all_cols else 0,
+                    )
+                with conf_cols[1]:
+                    sel_y = st.selectbox(
+                        "Y-Axis", y_options, key=f"y_{idx}",
+                        index=y_options.index(default_y) if default_y in y_options else 0,
+                    )
+                with conf_cols[2]:
+                    sel_type = st.selectbox(
+                        "Chart Type", chart_types, key=f"type_{idx}",
+                        index=chart_types.index(default_type) if default_type in chart_types else 0,
+                    )
+                with conf_cols[3]:
+                    sel_agg = st.selectbox(
+                        "Aggregation", agg_options, key=f"agg_{idx}",
+                        index=agg_options.index(default_agg) if default_agg in agg_options else 0,
+                    )
+                with conf_cols[4]:
+                    sel_color = st.selectbox(
+                        "Color By", color_options, key=f"color_{idx}",
+                        index=color_options.index(default_color) if default_color in color_options else 0,
+                    )
+                with conf_cols[5]:
+                    st.markdown("<div style='height: 1.75rem;'></div>", unsafe_allow_html=True)
+                    apply_chart = st.form_submit_button("Apply", use_container_width=True, type="primary")
+
+            if apply_chart or not config:
+                st.session_state.chart_configs[idx] = {
+                    "x_col": sel_x,
+                    "y_col": None if sel_y == 'None' else sel_y,
+                    "chart_type": sel_type,
+                    "agg": sel_agg,
+                    "color_col": None if sel_color == 'None' else sel_color,
+                }
+                if apply_chart:
+                    track_change()
+
+            active_cfg = st.session_state.chart_configs[idx]
+            x_col = active_cfg.get("x_col")
+            y_col = active_cfg.get("y_col")
+            chart_type = active_cfg.get("chart_type", "Bar")
+            agg = active_cfg.get("agg", "Mean")
+            color_col = active_cfg.get("color_col")
 
             if x_col:
                 suggestion = suggest_chart_type(df, x_col, y_col)
@@ -141,7 +189,10 @@ def render_chart_builder():
                         st.info("Need at least 2 numeric columns for a heatmap.")
                 else:
                     title = f"{chart_type}: {y_col or x_col}" + (f" by {x_col}" if y_col else "")
-                    fig = create_chart(df, chart_type, x_col, y_col, agg, color_col, title=title)
+                    fig = create_chart(
+                        df, chart_type, x_col, y_col, agg, color_col,
+                        title=title, parquet_path=parquet_path, dataset_hash=dataset_hash,
+                    )
                     st.plotly_chart(fig, use_container_width=True, key=f"chart_{idx}")
             except Exception as e:
                 st.error(f"Chart error: {str(e)}")
@@ -151,10 +202,10 @@ def render_chart_builder():
 render_chart_builder()
 
 # ══════════════════════════════════════════════════════
-# Quick One-Click Charts — isolated fragment
+# Quick One-Click Charts — parallel isolated fragment
 # ══════════════════════════════════════════════════════
 
-@st.fragment
+@st.fragment(parallel=True)
 def render_quick_charts():
     st.markdown(f'### {icon("lightning", t["accent_primary"])} One-Click Quick Charts', unsafe_allow_html=True)
     st.markdown("*Click any button below to instantly generate a chart — no configuration needed.*")
@@ -212,11 +263,11 @@ st.markdown("---")
 @st.fragment
 def render_export():
     st.markdown(f'### {icon("download", t["accent_primary"])} Export Data', unsafe_allow_html=True)
-    @st.cache_data(show_spinner=False)
-    def get_csv_bytes(dataframe):
-        return dataframe.to_csv(index=False).encode('utf-8')
+    @st.cache_data(ttl=600, show_spinner=False)
+    def get_csv_bytes(d_hash: str, _dataframe: pd.DataFrame) -> bytes:
+        return _dataframe.to_csv(index=False).encode('utf-8')
 
-    csv_bytes = get_csv_bytes(df)
+    csv_bytes = get_csv_bytes(dataset_hash, df)
     st.download_button(
         "⬇️ Download Current Data as CSV",
         csv_bytes,

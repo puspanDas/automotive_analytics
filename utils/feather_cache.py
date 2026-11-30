@@ -8,7 +8,7 @@ for ~100x faster access with near-zero RAM overhead.
 Cloud-safe: Uses /tmp/ on Streamlit Cloud where the project root is read-only.
 """
 
-import os, io, hashlib, logging
+import os, io, hashlib, logging, tempfile
 import pandas as pd
 import pyarrow as pa
 import pyarrow.feather as feather
@@ -30,12 +30,13 @@ def _get_cache_dir():
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".cache")
 
 
-def _get_cache_paths():
-    """Return (CACHE_FILE, HASH_FILE) paths."""
+def _get_cache_paths(fhash: str | None = None):
+    """Return (CACHE_FILE, HASH_FILE) paths keyed by content hash for multi-user safety."""
     cache_dir = _get_cache_dir()
+    suffix = f"_{fhash}" if fhash else ""
     return (
-        os.path.join(cache_dir, "active_dataset.feather"),
-        os.path.join(cache_dir, "active_dataset.hash"),
+        os.path.join(cache_dir, f"active_dataset{suffix}.feather"),
+        os.path.join(cache_dir, f"active_dataset{suffix}.hash"),
     )
 
 
@@ -61,18 +62,26 @@ def _sanitize_columns(df: pd.DataFrame) -> pd.DataFrame:
 def write_feather_cache(df: pd.DataFrame, raw_bytes: bytes) -> dict:
     """
     Write DataFrame to .feather cache with content hash tracking.
-    Returns metadata dict with cache info.
+    Uses hash-keyed filenames and atomic replace so simultaneous users never collide.
     Fails silently on cloud if filesystem is unwritable.
     """
     _ensure_cache_dir()
-    cache_file, hash_file = _get_cache_paths()
+    fhash = _file_hash(raw_bytes)
+    cache_file, hash_file = _get_cache_paths(fhash)
     df = _sanitize_columns(df)
 
     try:
+        cache_dir = _get_cache_dir()
         table = pa.Table.from_pandas(df, preserve_index=False)
-        feather.write_feather(table, cache_file, compression='lz4')
+        fd, tmp_file = tempfile.mkstemp(prefix=f"{fhash}_", suffix=".feather.tmp", dir=cache_dir)
+        os.close(fd)
+        try:
+            feather.write_feather(table, tmp_file, compression='lz4')
+            os.replace(tmp_file, cache_file)
+        finally:
+            if os.path.exists(tmp_file):
+                os.remove(tmp_file)
 
-        fhash = _file_hash(raw_bytes)
         with open(hash_file, 'w') as f:
             f.write(fhash)
 
@@ -97,12 +106,13 @@ def write_feather_cache(df: pd.DataFrame, raw_bytes: bytes) -> dict:
         }
 
 
-def read_feather_cache() -> pd.DataFrame | None:
+def read_feather_cache(raw_bytes: bytes | None = None, fhash: str | None = None) -> pd.DataFrame | None:
     """
     Memory-mapped read from .feather cache. Returns DataFrame or None if no cache.
     This is the zero-copy fast path — ~100x faster than re-parsing CSV.
     """
-    cache_file, _ = _get_cache_paths()
+    resolved_hash = fhash or (_file_hash(raw_bytes) if raw_bytes is not None else None)
+    cache_file, _ = _get_cache_paths(resolved_hash)
     if not os.path.exists(cache_file):
         return None
     try:
@@ -114,20 +124,30 @@ def read_feather_cache() -> pd.DataFrame | None:
 
 def is_cache_valid(raw_bytes: bytes) -> bool:
     """Check if existing cache matches the current file."""
-    cache_file, hash_file = _get_cache_paths()
+    fhash = _file_hash(raw_bytes)
+    cache_file, hash_file = _get_cache_paths(fhash)
     if not os.path.exists(hash_file) or not os.path.exists(cache_file):
         return False
     try:
         with open(hash_file, 'r') as f:
-            return f.read().strip() == _file_hash(raw_bytes)
+            return f.read().strip() == fhash
     except Exception:
         return False
 
 
-def clear_cache():
-    """Remove cached feather file and hash."""
-    cache_file, hash_file = _get_cache_paths()
-    for f in (cache_file, hash_file):
+def clear_cache(fhash: str | None = None):
+    """Remove cached feather file(s) and hash(es)."""
+    if fhash is not None:
+        cache_file, hash_file = _get_cache_paths(fhash)
+        targets = (cache_file, hash_file)
+    else:
+        cache_dir = _get_cache_dir()
+        targets = []
+        if os.path.exists(cache_dir):
+            for fname in os.listdir(cache_dir):
+                if fname.startswith("active_dataset") and fname.endswith((".feather", ".hash")):
+                    targets.append(os.path.join(cache_dir, fname))
+    for f in targets:
         try:
             if os.path.exists(f):
                 os.remove(f)
@@ -136,9 +156,9 @@ def clear_cache():
     logger.info("Feather cache cleared")
 
 
-def get_cache_info() -> dict | None:
+def get_cache_info(fhash: str | None = None) -> dict | None:
     """Return cache metadata if cache exists."""
-    cache_file, _ = _get_cache_paths()
+    cache_file, _ = _get_cache_paths(fhash)
     if not os.path.exists(cache_file):
         return None
     return {

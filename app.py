@@ -15,6 +15,13 @@ from utils.data_loader import load_uploaded_file, load_uploaded_file_chunked, SA
 from utils.automotive import detect_columns
 from utils import chunk_engine
 from utils.feather_cache import clear_cache, get_cache_info
+from utils.duckdb_engine import (
+    compute_home_kpis_duckdb,
+    csv_to_parquet_if_missing,
+    get_duckdb_connection,
+    register_table,
+)
+from utils.ask_data_copilot import render_copilot_tab
 from utils.theme_manager import (
     apply_theme, render_sidebar_brand,
     get_current_theme, icon, icon_text, icon_badge, ICONS
@@ -39,24 +46,52 @@ apply_theme()
 
 # ── Session State & Cache Initialization ──
 
-if 'df' not in st.session_state:
+@st.cache_resource(show_spinner=False)
+def _warmup_startup_resources() -> bool:
+    """Initialize shared DuckDB engine and pre-convert local startup CSVs to Parquet."""
+    get_duckdb_connection()
+    sample_csv = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_automotive_data.csv")
+    if os.path.exists(sample_csv):
+        csv_to_parquet_if_missing(sample_csv, dataset_name="test_automotive_data.csv")
+    return True
+
+
+_warmup_startup_resources()
+
+
+def _reset_session_dataset() -> None:
+    """Clear per-user dataset state strictly inside st.session_state."""
     st.session_state.df = None
-if 'dataset_name' not in st.session_state:
-    st.session_state.dataset_name = None
-if 'original_df' not in st.session_state:
     st.session_state.original_df = None
-if 'cleaning_applied' not in st.session_state:
+    st.session_state.dataset_name = None
+    st.session_state.parquet_path = None
+    st.session_state.dataset_hash = None
     st.session_state.cleaning_applied = False
-if 'is_automotive_data' not in st.session_state:
     st.session_state.is_automotive_data = False
-if 'chunk_mode' not in st.session_state:
     st.session_state.chunk_mode = False
-if 'chunk_metadata' not in st.session_state:
     st.session_state.chunk_metadata = None
-if 'pending_large_file' not in st.session_state:
     st.session_state.pending_large_file = None
-if '_is_dirty' not in st.session_state:
+    st.session_state._sidebar_stats = None
     st.session_state._is_dirty = False
+    st.session_state.pop("copilot_history_home", None)
+
+
+_DEFAULT_SESSION_KEYS = {
+    "df": None,
+    "dataset_name": None,
+    "original_df": None,
+    "parquet_path": None,
+    "dataset_hash": None,
+    "cleaning_applied": False,
+    "is_automotive_data": False,
+    "chunk_mode": False,
+    "chunk_metadata": None,
+    "pending_large_file": None,
+    "_is_dirty": False,
+}
+for _k, _v in _DEFAULT_SESSION_KEYS.items():
+    if _k not in st.session_state:
+        st.session_state[_k] = _v
 
 
 # ══════════════════════════════════════════════════════
@@ -87,27 +122,11 @@ def exit_confirmation_dialog():
             if not success:
                 st.error(f"❌ Save failed: {result}")
                 return
-            st.session_state.df = None
-            st.session_state.original_df = None
-            st.session_state.dataset_name = None
-            st.session_state.cleaning_applied = False
-            st.session_state.is_automotive_data = False
-            st.session_state.chunk_mode = False
-            st.session_state.chunk_metadata = None
-            st.session_state._is_dirty = False
-            clear_cache()
+            _reset_session_dataset()
             st.rerun()
     with col_no:
         if st.button("🚫 No, Exit", use_container_width=True, type="secondary", key="exit_save_no"):
-            st.session_state.df = None
-            st.session_state.original_df = None
-            st.session_state.dataset_name = None
-            st.session_state.cleaning_applied = False
-            st.session_state.is_automotive_data = False
-            st.session_state.chunk_mode = False
-            st.session_state.chunk_metadata = None
-            st.session_state._is_dirty = False
-            clear_cache()
+            _reset_session_dataset()
             st.rerun()
     with col_cancel:
         if st.button("↩️ Cancel", use_container_width=True, type="secondary", key="exit_save_cancel"):
@@ -137,7 +156,11 @@ with st.sidebar:
         label_visibility="collapsed",
     )
     
+    if not uploaded_file:
+        st.session_state._last_uploaded_sig = None
+
     if uploaded_file:
+        upload_sig = (uploaded_file.name, getattr(uploaded_file, "size", None))
         # Read raw bytes once for size detection
         raw_bytes = uploaded_file.read()
         uploaded_file.seek(0)  # reset for potential re-read
@@ -191,7 +214,10 @@ with st.sidebar:
                 with st.spinner(f"Loading in {mode_label}..."):
                     df, metadata = load_uploaded_file_chunked(raw_bytes, uploaded_file.name, mode=mode)
                 if df is not None:
+                    parquet_path, d_hash = register_table(df, table_name='dataset', dataset_name=uploaded_file.name)
                     st.session_state.df = df
+                    st.session_state.parquet_path = parquet_path
+                    st.session_state.dataset_hash = d_hash
                     # Lazy copy: don't duplicate the DataFrame until cleaning is applied
                     st.session_state.original_df = None
                     st.session_state.raw_bytes = raw_bytes
@@ -200,15 +226,20 @@ with st.sidebar:
                     st.session_state.chunk_mode = (mode == 'chunk')
                     st.session_state.chunk_metadata = metadata
                     st.session_state._sidebar_stats = None  # invalidate cached stats
+                    st.session_state._last_uploaded_sig = upload_sig
+                    st.session_state.pop("copilot_history_home", None)
                     detected = detect_columns(df)
                     st.session_state.is_automotive_data = len(detected) > 0
                     track_change()
                     st.rerun()
-        else:
-            # ── Small File — Load normally (zero changes to existing behavior) ──
+        elif st.session_state.get("_last_uploaded_sig") != upload_sig:
+            # ── Small File — Load once per new upload ──
             df, raw_bytes = load_uploaded_file(uploaded_file)
             if df is not None:
+                parquet_path, d_hash = register_table(df, table_name='dataset', dataset_name=uploaded_file.name)
                 st.session_state.df = df
+                st.session_state.parquet_path = parquet_path
+                st.session_state.dataset_hash = d_hash
                 # Lazy copy: don't duplicate the DataFrame until cleaning is applied
                 st.session_state.original_df = None
                 st.session_state.raw_bytes = raw_bytes
@@ -217,6 +248,8 @@ with st.sidebar:
                 st.session_state.chunk_mode = False
                 st.session_state.chunk_metadata = None
                 st.session_state._sidebar_stats = None  # invalidate cached stats
+                st.session_state._last_uploaded_sig = upload_sig
+                st.session_state.pop("copilot_history_home", None)
                 detected = detect_columns(df)
                 st.session_state.is_automotive_data = len(detected) > 0
                 track_change()
@@ -239,12 +272,18 @@ with st.sidebar:
             if st.button("Load", key=f"load_{name}", use_container_width=True):
                 with st.spinner(f"Generating {name}..."):
                     df = info['generator']()
+                    parquet_path, d_hash = register_table(df, table_name='dataset', dataset_name=name)
                     st.session_state.df = df
+                    st.session_state.parquet_path = parquet_path
+                    st.session_state.dataset_hash = d_hash
                     # Lazy copy: don't duplicate the DataFrame until cleaning is applied
                     st.session_state.original_df = None
                     st.session_state.dataset_name = name
                     st.session_state.cleaning_applied = False
+                    st.session_state.chunk_mode = False
+                    st.session_state.chunk_metadata = None
                     st.session_state._sidebar_stats = None  # invalidate cached stats
+                    st.session_state.pop("copilot_history_home", None)
                     detected = detect_columns(df)
                     st.session_state.is_automotive_data = len(detected) > 0
                     track_change()
@@ -289,16 +328,7 @@ with st.sidebar:
         c4.metric("Duplicates", f"{_stats['duplicates']:,}")
         
         if st.button(f"🗑️ Clear Dataset", use_container_width=True, type="secondary"):
-            st.session_state.df = None
-            st.session_state.original_df = None
-            st.session_state.dataset_name = None
-            st.session_state.cleaning_applied = False
-            st.session_state.is_automotive_data = False
-            st.session_state.chunk_mode = False
-            st.session_state.chunk_metadata = None
-            st.session_state.pending_large_file = None
-            st.session_state._is_dirty = False
-            clear_cache()
+            _reset_session_dataset()
             st.rerun()
 
     # ── Project & Session Controls ──
@@ -355,15 +385,7 @@ with st.sidebar:
             if is_dirty():
                 exit_confirmation_dialog()
             else:
-                st.session_state.df = None
-                st.session_state.original_df = None
-                st.session_state.dataset_name = None
-                st.session_state.cleaning_applied = False
-                st.session_state.is_automotive_data = False
-                st.session_state.chunk_mode = False
-                st.session_state.chunk_metadata = None
-                st.session_state._is_dirty = False
-                clear_cache()
+                _reset_session_dataset()
                 st.rerun()
 
     # ── Open Saved Project ──
@@ -527,130 +549,163 @@ if st.session_state.df is None and not is_cloud_env():
 # Quick Status
 if st.session_state.df is not None:
     df = st.session_state.df
-    
+    if not st.session_state.get("parquet_path") or not st.session_state.get("dataset_hash"):
+        _pq, _dh = register_table(
+            df,
+            table_name="dataset",
+            dataset_name=st.session_state.get("dataset_name") or "dataset",
+        )
+        st.session_state.parquet_path = _pq
+        st.session_state.dataset_hash = _dh
+
     # Status badges — matching HTML's "Data Active" + "Automotive Detected" badges
     badges_html = '<div style="display:flex; gap:0.5rem; margin-bottom:0.75rem; flex-wrap:wrap;">'
     badges_html += '<span class="status-badge status-badge-success">{} Data Active</span>'.format(icon("check_circle", "#10B981", 12))
     if st.session_state.is_automotive_data:
         badges_html += '<span class="status-badge status-badge-blue">{} Automotive Detected</span>'.format(icon("car", "#60A5FA", 12))
+    badges_html += '<span class="status-badge status-badge-blue">⚡ DuckDB + Parquet Ready</span>'
     badges_html += '</div>'
     st.markdown(badges_html, unsafe_allow_html=True)
+
+    tab_overview, tab_copilot = st.tabs([
+        "📊 Overview & Quick Actions",
+        "🤖 Ask Your Fleet / Sales Data",
+    ])
+
+    with tab_overview:
+        @st.fragment(parallel=True)
+        def render_home_kpis() -> None:
+            st.markdown(f'### {icon("chart_bar", "#60A5FA")} Dataset at a Glance', unsafe_allow_html=True)
+            numeric_cols = tuple(df.select_dtypes(include=['number']).columns.tolist())
+            categorical_cols = tuple(df.select_dtypes(include=['object', 'category', 'string']).columns.tolist())
+            kpis = compute_home_kpis_duckdb(
+                st.session_state.get("parquet_path"),
+                st.session_state.get("dataset_hash") or "",
+                tuple(str(c) for c in df.columns),
+                numeric_cols,
+                categorical_cols,
+                _df_fallback=df,
+            )
+            cols = st.columns(5)
+            cols[0].metric("Total Rows", f"{kpis['rows']:,}")
+            cols[1].metric("Columns", f"{kpis['columns']}")
+            cols[2].metric("Numeric", f"{kpis['numeric']}")
+            cols[3].metric("Categorical", f"{kpis['categorical']}")
+            cols[4].metric("Completeness", f"{kpis['completeness']:.1f}%")
+
+        @st.fragment(parallel=True)
+        def render_data_preview() -> None:
+            st.markdown(f'### {icon("eye", "#60A5FA")} Data Preview', unsafe_allow_html=True)
+            st.dataframe(df.head(10), use_container_width=True, height=350)
+
+        render_home_kpis()
+        st.markdown("---")
+        render_data_preview()
+        st.markdown("---")
+
+        # Quick navigation — matching HTML's colored quick action cards
+        st.markdown(f'### {icon("rocket", "#F59E0B")} Quick Actions — One Click Away', unsafe_allow_html=True)
     
-    st.markdown(f'### {icon("chart_bar", "#60A5FA")} Dataset at a Glance', unsafe_allow_html=True)
+        if st.session_state.is_automotive_data:
+            col1, col2, col3, col4, col5 = st.columns(5)
+        else:
+            col1, col2, col3, col4 = st.columns(4)
     
-    numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
-    categorical_cols = df.select_dtypes(include=['object', 'category', 'string']).columns.tolist()
-    
-    cols = st.columns(5)
-    cols[0].metric("Total Rows", f"{len(df):,}")
-    cols[1].metric("Columns", f"{len(df.columns)}")
-    cols[2].metric("Numeric", f"{len(numeric_cols)}")
-    cols[3].metric("Categorical", f"{len(categorical_cols)}")
-    
-    completeness = (1 - df.isna().mean().mean()) * 100
-    cols[4].metric("Completeness", f"{completeness:.1f}%")
-    
-    st.markdown("---")
-    
-    # Quick preview — matching HTML data table
-    st.markdown(f'### {icon("eye", "#60A5FA")} Data Preview', unsafe_allow_html=True)
-    st.dataframe(df.head(10), use_container_width=True, height=350)
-    
-    st.markdown("---")
-    
-    # Quick navigation — matching HTML's colored quick action cards
-    st.markdown(f'### {icon("rocket", "#F59E0B")} Quick Actions — One Click Away', unsafe_allow_html=True)
-    
-    if st.session_state.is_automotive_data:
-        col1, col2, col3, col4, col5 = st.columns(5)
-    else:
-        col1, col2, col3, col4 = st.columns(4)
-    
-    with col1:
-        st.markdown(f"""
-        <div class="feature-card" style="border-top: 2px solid rgba(255,255,255,0.1);">
-            <div class="icon-container icon-container-blue">
-                {icon("dashboard", "#60A5FA")}
-            </div>
-            <div class="feature-title">Dashboard Builder</div>
-            <div class="feature-desc">Create Power BI-style interactive charts and KPI dashboards</div>
-            <div class="feature-arrow" style="color:#60A5FA;">Open Dashboard →</div>
-        </div>
-        """, unsafe_allow_html=True)
-        st.page_link("pages/1_📊_Dashboard.py", label="Open Dashboard →", use_container_width=True)
-    
-    with col2:
-        st.markdown(f"""
-        <div class="feature-card" style="border-top: 2px solid rgba(255,255,255,0.1);">
-            <div class="icon-container icon-container-green">
-                {icon("search", "#10B981")}
-            </div>
-            <div class="feature-title">Data Explorer</div>
-            <div class="feature-desc">Filter, profile, and clean your data with one-click tools</div>
-            <div class="feature-arrow" style="color:#10B981;">Open Explorer →</div>
-        </div>
-        """, unsafe_allow_html=True)
-        st.page_link("pages/2_🔍_Data_Explorer.py", label="Open Explorer →", use_container_width=True)
-    
-    if st.session_state.is_automotive_data:
-        with col3:
+        with col1:
             st.markdown(f"""
-            <div class="feature-card" style="border-top: 2px solid rgba(255,255,255,0.1); box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.2);">
-                <div class="icon-container icon-container-red">
-                    {icon("racing", "#EF4444")}
+            <div class="feature-card" style="border-top: 2px solid rgba(255,255,255,0.1);">
+                <div class="icon-container icon-container-blue">
+                    {icon("dashboard", "#60A5FA")}
                 </div>
-                <div class="feature-title">Vehicle Analytics</div>
-                <div class="feature-desc">Specialized automotive analysis — fuel, battery, emissions</div>
-                <div class="feature-arrow" style="color:#EF4444;">Open Analytics →</div>
+                <div class="feature-title">Dashboard Builder</div>
+                <div class="feature-desc">Create Power BI-style interactive charts and KPI dashboards</div>
+                <div class="feature-arrow" style="color:#60A5FA;">Open Dashboard →</div>
             </div>
             """, unsafe_allow_html=True)
-            st.page_link("pages/3_🚗_Vehicle_Analytics.py", label="Open Analytics →", use_container_width=True)
-        
-        breeze_col, fixer_col = col4, col5
-    else:
-        breeze_col, fixer_col = col3, col4
+            st.page_link("pages/1_📊_Dashboard.py", label="Open Dashboard →", use_container_width=True)
     
-    with breeze_col:
-        st.markdown(f"""
-        <div class="feature-card" style="border-top: 2px solid rgba(255,255,255,0.1);">
-            <div class="icon-container icon-container-purple">
-                {icon("brain", "#8B5CF6")}
+        with col2:
+            st.markdown(f"""
+            <div class="feature-card" style="border-top: 2px solid rgba(255,255,255,0.1);">
+                <div class="icon-container icon-container-green">
+                    {icon("search", "#10B981")}
+                </div>
+                <div class="feature-title">Data Explorer</div>
+                <div class="feature-desc">Filter, profile, and clean your data with one-click tools</div>
+                <div class="feature-arrow" style="color:#10B981;">Open Explorer →</div>
             </div>
-            <div class="feature-title">Breeze AI</div>
-            <div class="feature-desc">Automated insights, anomaly detection, and smart suggestions</div>
-            <div class="feature-arrow" style="color:#8B5CF6;">Run AI Analysis →</div>
+            """, unsafe_allow_html=True)
+            st.page_link("pages/2_🔍_Data_Explorer.py", label="Open Explorer →", use_container_width=True)
+    
+        if st.session_state.is_automotive_data:
+            with col3:
+                st.markdown(f"""
+                <div class="feature-card" style="border-top: 2px solid rgba(255,255,255,0.1); box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.2);">
+                    <div class="icon-container icon-container-red">
+                        {icon("racing", "#EF4444")}
+                    </div>
+                    <div class="feature-title">Vehicle Analytics</div>
+                    <div class="feature-desc">Specialized automotive analysis — fuel, battery, emissions</div>
+                    <div class="feature-arrow" style="color:#EF4444;">Open Analytics →</div>
+                </div>
+                """, unsafe_allow_html=True)
+                st.page_link("pages/3_🚗_Vehicle_Analytics.py", label="Open Analytics →", use_container_width=True)
+            
+            breeze_col, fixer_col = col4, col5
+        else:
+            breeze_col, fixer_col = col3, col4
+    
+        with breeze_col:
+            st.markdown(f"""
+            <div class="feature-card" style="border-top: 2px solid rgba(255,255,255,0.1);">
+                <div class="icon-container icon-container-purple">
+                    {icon("brain", "#8B5CF6")}
+                </div>
+                <div class="feature-title">Breeze AI</div>
+                <div class="feature-desc">Automated insights, anomaly detection, and smart suggestions</div>
+                <div class="feature-arrow" style="color:#8B5CF6;">Run AI Analysis →</div>
+            </div>
+            """, unsafe_allow_html=True)
+            st.page_link("pages/4_🤖_Breeze_AI.py", label="Open Breeze AI →", use_container_width=True)
+
+        with fixer_col:
+            st.markdown(f"""
+            <div class="feature-card" style="border-top: 2px solid rgba(255,255,255,0.1);">
+                <div class="icon-container icon-container-orange">
+                    {icon("wrench", "#F97316")}
+                </div>
+                <div class="feature-title">Smart Fixer</div>
+                <div class="feature-desc">Fix severely broken datasets, wrong delimiters, and types</div>
+                <div class="feature-arrow" style="color:#F97316;">Fix Data →</div>
+            </div>
+            """, unsafe_allow_html=True)
+            st.page_link("pages/5_🛠️_Smart_Data_Fixer.py", label="Open Data Fixer →", use_container_width=True)
+
+        # Story Director — always visible as a full-width card below
+        st.markdown(f"""
+        <div class="feature-card" style="border-top: 2px solid rgba(34,211,238,0.4);
+                    background: linear-gradient(135deg, rgba(6,182,212,0.06), rgba(139,92,246,0.04));">
+            <div style="display:flex; align-items:center; gap:1rem;">
+                {icon_badge("film", "cyan", "#22D3EE", 48)}
+                <div>
+                    <div class="feature-title">Data Story Director</div>
+                    <div class="feature-desc">Auto-generate a cinematic, chapter-by-chapter narrative from your data — a feature no other analytics tool has</div>
+                    <div class="feature-arrow" style="color:#22D3EE;">Generate Story →</div>
+                </div>
+            </div>
         </div>
         """, unsafe_allow_html=True)
-        st.page_link("pages/4_🤖_Breeze_AI.py", label="Open Breeze AI →", use_container_width=True)
+        st.page_link("pages/11_🎭_Data_Story_Director.py", label="Open Story Director →", use_container_width=True)
 
-    with fixer_col:
-        st.markdown(f"""
-        <div class="feature-card" style="border-top: 2px solid rgba(255,255,255,0.1);">
-            <div class="icon-container icon-container-orange">
-                {icon("wrench", "#F97316")}
-            </div>
-            <div class="feature-title">Smart Fixer</div>
-            <div class="feature-desc">Fix severely broken datasets, wrong delimiters, and types</div>
-            <div class="feature-arrow" style="color:#F97316;">Fix Data →</div>
-        </div>
-        """, unsafe_allow_html=True)
-        st.page_link("pages/5_🛠️_Smart_Data_Fixer.py", label="Open Data Fixer →", use_container_width=True)
-
-    # Story Director — always visible as a full-width card below
-    st.markdown(f"""
-    <div class="feature-card" style="border-top: 2px solid rgba(34,211,238,0.4);
-                background: linear-gradient(135deg, rgba(6,182,212,0.06), rgba(139,92,246,0.04));">
-        <div style="display:flex; align-items:center; gap:1rem;">
-            {icon_badge("film", "cyan", "#22D3EE", 48)}
-            <div>
-                <div class="feature-title">Data Story Director</div>
-                <div class="feature-desc">Auto-generate a cinematic, chapter-by-chapter narrative from your data — a feature no other analytics tool has</div>
-                <div class="feature-arrow" style="color:#22D3EE;">Generate Story →</div>
-            </div>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-    st.page_link("pages/11_🎭_Data_Story_Director.py", label="Open Story Director →", use_container_width=True)
+    with tab_copilot:
+        st.markdown(f'### {icon("chat", "#8B5CF6")} Ask Your Fleet / Sales Data', unsafe_allow_html=True)
+        st.markdown("*Ask natural-language questions — translated into validated, read-only DuckDB SQL (`LIMIT 500`) with automatic Plotly charts.*")
+        render_copilot_tab(
+            df,
+            parquet_path=st.session_state.get("parquet_path"),
+            dataset_name=st.session_state.get("dataset_name") or "dataset",
+            key_prefix="home",
+        )
 
 else:
     # No data loaded — show feature showcase
@@ -744,6 +799,6 @@ st.markdown("---")
 st.markdown(f"""
 <div style="text-align: center; color: #475569; font-size: 0.75rem; padding: 1rem 0;
             border-top: 1px solid rgba(255,255,255,0.05);">
-    AutoAnalytics Pro v1.2 • Built for Automotive Data Analysts • Powered by Streamlit & Plotly
+    AutoAnalytics Pro v2.0 • Built for Automotive Data Analysts • Powered by Streamlit, DuckDB & Plotly
 </div>
 """, unsafe_allow_html=True)

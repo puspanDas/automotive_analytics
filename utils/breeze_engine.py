@@ -10,6 +10,8 @@ from scipy import stats
 from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import StandardScaler
 
+from utils.duckdb_engine import compute_df_hash, get_compute_semaphore
+
 try:
     from utils.polars_engine import (
         polars_quality_scores, polars_zscore_outliers, polars_correlations,
@@ -28,33 +30,36 @@ except ImportError:
     native_zscore_outliers = lambda arr, **kw: None
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def _run_full_analysis_cached(dataset_hash: str, _df: pd.DataFrame, target_col=None, is_automotive_data=False):
+    """Cached full Breeze AI analysis keyed on immutable dataset hash."""
+    with get_compute_semaphore():
+        corr_results = find_correlations(_df)
+        anomaly_results = _detect_anomalies_impl(_df, is_automotive_data=is_automotive_data)
+
+        corr_matrix = corr_results.get('matrix')
+        z_outlier_pcts = anomaly_results.get('_z_outlier_pcts')
+
+        return {
+            'summary': generate_summary(_df),
+            'correlations': corr_results,
+            'anomalies': anomaly_results,
+            'insights': generate_insights(_df),
+            'chart_suggestions': suggest_charts(_df, _precomputed_corr=corr_matrix),
+            'data_quality': assess_data_quality(_df, _precomputed_z_pcts=z_outlier_pcts),
+            'verdict': _generate_executive_verdict_impl(_df, target_col) if target_col else None,
+        }
+
+
 def run_full_analysis(df, target_col=None, is_automotive_data=False):
     """
     Run the complete Breeze AI analysis suite on a DataFrame.
-    Returns a dict with: summary, correlations, anomalies, insights, chart_suggestions, data_quality, verdict
-    
-    Optimized: shares correlation matrix and z-score results between steps
-    to avoid redundant O(n²) and O(n·m) computations.
+    Gated by Semaphore(2) and cached across sessions via @st.cache_data(ttl=600).
     """
-    corr_results = find_correlations(df)
-    anomaly_results = detect_anomalies(df, is_automotive_data=is_automotive_data)
-    
-    # Pass pre-computed correlation matrix to suggest_charts (avoids recomputing)
-    corr_matrix = corr_results.get('matrix')
-    
-    # Pass pre-computed z-outlier percentages to assess_data_quality (avoids recomputing)
-    z_outlier_pcts = anomaly_results.get('_z_outlier_pcts')  # internal field
-    
-    results = {
-        'summary': generate_summary(df),
-        'correlations': corr_results,
-        'anomalies': anomaly_results,
-        'insights': generate_insights(df),
-        'chart_suggestions': suggest_charts(df, _precomputed_corr=corr_matrix),
-        'data_quality': assess_data_quality(df, _precomputed_z_pcts=z_outlier_pcts),
-        'verdict': generate_executive_verdict(df, target_col) if target_col else None
-    }
-    return results
+    d_hash = compute_df_hash(df)
+    return _run_full_analysis_cached(
+        d_hash, df, target_col=target_col, is_automotive_data=is_automotive_data
+    )
 
 
 # ══════════════════════════════════════════════════════
@@ -192,7 +197,13 @@ SMART_SAMPLE_THRESHOLD = 50_000
 
 
 def detect_anomalies(df, contamination=0.05, is_automotive_data=False):
-    """Detect anomalies using Isolation Forest and Z-score methods. Polars-accelerated z-scores."""
+    """Detect anomalies using Isolation Forest and Z-score methods (Semaphore(2)-gated)."""
+    with get_compute_semaphore():
+        return _detect_anomalies_impl(df, contamination=contamination, is_automotive_data=is_automotive_data)
+
+
+def _detect_anomalies_impl(df, contamination=0.05, is_automotive_data=False):
+    """Internal anomaly detection implementation (callers hold compute semaphore)."""
     numeric_df = df.select_dtypes(include=[np.number]).dropna(axis=1, how='all')
     
     if numeric_df.shape[1] < 1 or numeric_df.shape[0] < 10:
@@ -777,9 +788,14 @@ def apply_cleaning(df, selected_fixes):
 # ══════════════════════════════════════════════════════
 
 def generate_executive_verdict(df, target_col):
+    """Run a Random Forest model to extract feature importances (Semaphore(2)-gated)."""
+    with get_compute_semaphore():
+        return _generate_executive_verdict_impl(df, target_col)
+
+
+def _generate_executive_verdict_impl(df, target_col):
     """
-    Run a Random Forest model to extract feature importances and generate 
-    a final predictive verdict for the target variable.
+    Internal Random Forest predictive verdict implementation (callers hold compute semaphore).
     """
     try:
         from sklearn.ensemble import RandomForestRegressor, RandomForestClassifier

@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from utils.breeze_engine import detect_cleaning_issues, apply_cleaning, assess_data_quality
 from utils.chart_builder import create_distribution_chart
 from utils.data_loader import get_column_info
+from utils.duckdb_engine import filter_parquet_duckdb, register_table
 from utils.theme_manager import apply_theme, get_current_theme, icon, render_sidebar_brand
 from utils.session_manager import track_change
 
@@ -32,6 +33,17 @@ if st.session_state.get('df') is None:
     st.stop()
 
 df = st.session_state.df
+if not st.session_state.get("parquet_path") or not st.session_state.get("dataset_hash"):
+    _pq, _dh = register_table(
+        df,
+        table_name="dataset",
+        dataset_name=st.session_state.get("dataset_name") or "dataset",
+    )
+    st.session_state.parquet_path = _pq
+    st.session_state.dataset_hash = _dh
+
+parquet_path = st.session_state.get("parquet_path")
+dataset_hash = st.session_state.get("dataset_hash") or ""
 
 st.markdown("---")
 
@@ -51,103 +63,114 @@ tab_data, tab_profile, tab_clean, tab_filter = st.tabs([
 # ──────────────────────────────────────────────────────
 
 with tab_data:
-    st.markdown(f'### {icon("data_table", t["accent_primary"])} Full Data Table', unsafe_allow_html=True)
-    
-    # Quick stats
-    cols = st.columns(4)
-    cols[0].metric("Rows", f"{len(df):,}")
-    cols[1].metric("Columns", f"{len(df.columns)}")
-    cols[2].metric("Missing Cells", f"{df.isna().sum().sum():,}")
-    cols[3].metric("Memory", f"{df.memory_usage(deep=True).sum() / 1024 / 1024:.2f} MB")
-    
-    # Searchable table
-    search = st.text_input("🔍 Search across all columns", "", placeholder="Type to search...")
-    
-    display_df = df
-    if search:
-        mask = display_df.astype(str).apply(lambda x: x.str.contains(search, case=False, na=False)).any(axis=1)
-        display_df = display_df[mask]
-        st.info(f"Found **{len(display_df)}** matching rows")
-    
-    st.dataframe(display_df, use_container_width=True, height=500)
-    
-    # Download
-    csv = display_df.to_csv(index=False)
-    st.download_button("⬇️ Download Displayed Data", csv, "filtered_data.csv", "text/csv", use_container_width=True)
+    @st.fragment
+    def render_data_table_tab():
+        st.markdown(f'### {icon("data_table", t["accent_primary"])} Full Data Table', unsafe_allow_html=True)
+
+        # Quick stats
+        cols = st.columns(4)
+        cols[0].metric("Rows", f"{len(df):,}")
+        cols[1].metric("Columns", f"{len(df.columns)}")
+        cols[2].metric("Missing Cells", f"{df.isna().sum().sum():,}")
+        cols[3].metric("Memory", f"{df.memory_usage(deep=True).sum() / 1024 / 1024:.2f} MB")
+
+        # Searchable table via DuckDB (multi-threaded outside Python GIL)
+        search = st.text_input("🔍 Search across all columns", "", placeholder="Type to search...")
+
+        display_df = df
+        if search:
+            display_df = filter_parquet_duckdb(
+                parquet_path,
+                dataset_hash,
+                global_search=search,
+                all_columns=tuple(str(c) for c in df.columns),
+                _df_fallback=df,
+            )
+            st.info(f"Found **{len(display_df):,}** matching rows")
+
+        st.dataframe(display_df, use_container_width=True, height=500)
+
+        # Download
+        csv = display_df.to_csv(index=False)
+        st.download_button("⬇️ Download Displayed Data", csv, "filtered_data.csv", "text/csv", use_container_width=True)
+
+    render_data_table_tab()
 
 # ──────────────────────────────────────────────────────
 # TAB 2: Column Profiler
 # ──────────────────────────────────────────────────────
 
 with tab_profile:
-    st.markdown(f'### {icon("chart_bar", t["accent_primary"])} Column-Level Profiling', unsafe_allow_html=True)
-    st.markdown(f"""
-    <div class="why-badge">
-        <strong>{icon("lightbulb", "#FBBF24", 16)} Why use this:</strong> Understanding each column's distribution, missing data, and statistical properties 
-        is the foundation of reliable analysis. Spot data quality issues before they affect your insights.
-    </div>
-    """, unsafe_allow_html=True)
-    
-    col_info = get_column_info(df)
-    
-    # Summary table
-    summary_data = []
-    for info in col_info:
-        summary_data.append({
-            'Column': info['column'],
-            'Type': info['category'].title(),
-            'Non-Null': f"{info['non_null']:,}",
-            'Missing': f"{info['null_count']:,} ({info['null_pct']}%)",
-            'Unique': f"{info['unique']:,} ({info['unique_pct']}%)",
-            'DType': info['dtype'],
-        })
-    
-    st.dataframe(pd.DataFrame(summary_data), use_container_width=True, hide_index=True)
-    
-    st.markdown("---")
-    
-    # Detailed column explorer
-    st.markdown(f'### {icon("search", t["accent_primary"])} Detailed Column View', unsafe_allow_html=True)
-    selected_col = st.selectbox("Select a column to explore", df.columns.tolist())
-    
-    if selected_col:
-        c1, c2 = st.columns([1, 1])
-        
-        with c1:
-            st.markdown(f"**Column: `{selected_col}`**")
-            
-            col_data = df[selected_col]
-            stats_dict = {
-                'Data Type': str(col_data.dtype),
-                'Non-Null Count': f"{col_data.notna().sum():,}",
-                'Missing': f"{col_data.isna().sum():,} ({col_data.isna().mean()*100:.1f}%)",
-                'Unique Values': f"{col_data.nunique():,}",
-            }
-            
-            if pd.api.types.is_numeric_dtype(col_data):
-                stats_dict.update({
-                    'Mean': f"{col_data.mean():.4f}",
-                    'Std Dev': f"{col_data.std():.4f}",
-                    'Min': f"{col_data.min():.4f}",
-                    '25th Percentile': f"{col_data.quantile(0.25):.4f}",
-                    'Median': f"{col_data.median():.4f}",
-                    '75th Percentile': f"{col_data.quantile(0.75):.4f}",
-                    'Max': f"{col_data.max():.4f}",
-                    'Skewness': f"{col_data.skew():.4f}",
-                    'Kurtosis': f"{col_data.kurtosis():.4f}",
-                })
-            
-            st.table(pd.DataFrame(list(stats_dict.items()), columns=['Statistic', 'Value']))
-        
-        with c2:
-            if pd.api.types.is_numeric_dtype(col_data):
-                fig = create_distribution_chart(col_data)
-                st.plotly_chart(fig, use_container_width=True)
-            else:
-                # Value counts bar
-                vc = col_data.value_counts().head(15)
-                st.bar_chart(vc)
-                st.caption(f"Top {min(15, len(vc))} values")
+    @st.fragment(parallel=True)
+    def render_column_profiler_tab():
+        st.markdown(f'### {icon("chart_bar", t["accent_primary"])} Column-Level Profiling', unsafe_allow_html=True)
+        st.markdown(f"""
+        <div class="why-badge">
+            <strong>{icon("lightbulb", "#FBBF24", 16)} Why use this:</strong> Understanding each column's distribution, missing data, and statistical properties 
+            is the foundation of reliable analysis. Spot data quality issues before they affect your insights.
+        </div>
+        """, unsafe_allow_html=True)
+
+        col_info = get_column_info(df)
+
+        summary_data = []
+        for info in col_info:
+            summary_data.append({
+                'Column': info['column'],
+                'Type': info['category'].title(),
+                'Non-Null': f"{info['non_null']:,}",
+                'Missing': f"{info['null_count']:,} ({info['null_pct']}%)",
+                'Unique': f"{info['unique']:,} ({info['unique_pct']}%)",
+                'DType': info['dtype'],
+            })
+
+        st.dataframe(pd.DataFrame(summary_data), use_container_width=True, hide_index=True)
+
+        st.markdown("---")
+
+        # Detailed column explorer
+        st.markdown(f'### {icon("search", t["accent_primary"])} Detailed Column View', unsafe_allow_html=True)
+        selected_col = st.selectbox("Select a column to explore", df.columns.tolist())
+
+        if selected_col:
+            c1, c2 = st.columns([1, 1])
+
+            with c1:
+                st.markdown(f"**Column: `{selected_col}`**")
+
+                col_data = df[selected_col]
+                stats_dict = {
+                    'Data Type': str(col_data.dtype),
+                    'Non-Null Count': f"{col_data.notna().sum():,}",
+                    'Missing': f"{col_data.isna().sum():,} ({col_data.isna().mean()*100:.1f}%)",
+                    'Unique Values': f"{col_data.nunique():,}",
+                }
+
+                if pd.api.types.is_numeric_dtype(col_data):
+                    stats_dict.update({
+                        'Mean': f"{col_data.mean():.4f}",
+                        'Std Dev': f"{col_data.std():.4f}",
+                        'Min': f"{col_data.min():.4f}",
+                        '25th Percentile': f"{col_data.quantile(0.25):.4f}",
+                        'Median': f"{col_data.median():.4f}",
+                        '75th Percentile': f"{col_data.quantile(0.75):.4f}",
+                        'Max': f"{col_data.max():.4f}",
+                        'Skewness': f"{col_data.skew():.4f}",
+                        'Kurtosis': f"{col_data.kurtosis():.4f}",
+                    })
+
+                st.table(pd.DataFrame(list(stats_dict.items()), columns=['Statistic', 'Value']))
+
+            with c2:
+                if pd.api.types.is_numeric_dtype(col_data):
+                    fig = create_distribution_chart(col_data)
+                    st.plotly_chart(fig, use_container_width=True)
+                else:
+                    vc = col_data.value_counts().head(15)
+                    st.bar_chart(vc)
+                    st.caption(f"Top {min(15, len(vc))} values")
+
+    render_column_profiler_tab()
 
 # ──────────────────────────────────────────────────────
 # TAB 3: One-Click Data Cleaning
@@ -217,7 +240,14 @@ with tab_clean:
                     
                     cleaned_df, log = apply_cleaning(df, issues)
                     
+                    new_pq, new_hash = register_table(
+                        cleaned_df,
+                        table_name="dataset",
+                        dataset_name=st.session_state.get("dataset_name") or "dataset",
+                    )
                     st.session_state.df = cleaned_df
+                    st.session_state.parquet_path = new_pq
+                    st.session_state.dataset_hash = new_hash
                     st.session_state.cleaning_applied = True
                     st.session_state._sidebar_stats = None  # invalidate cached stats
                     track_change()
@@ -253,7 +283,14 @@ with tab_clean:
                             st.session_state.original_df = df.copy()
                         
                         cleaned_df, log = apply_cleaning(df, [issue])
+                        new_pq, new_hash = register_table(
+                            cleaned_df,
+                            table_name="dataset",
+                            dataset_name=st.session_state.get("dataset_name") or "dataset",
+                        )
                         st.session_state.df = cleaned_df
+                        st.session_state.parquet_path = new_pq
+                        st.session_state.dataset_hash = new_hash
                         st.session_state._sidebar_stats = None  # invalidate cached stats
                         track_change()
                         for entry in log:
@@ -264,14 +301,22 @@ with tab_clean:
     if st.session_state.get('cleaning_applied') and st.session_state.get('original_df') is not None:
         st.markdown("---")
         if st.button("↩️ Restore Original Data", use_container_width=True, type="secondary"):
-            st.session_state.df = st.session_state.original_df.copy()
+            restored_df = st.session_state.original_df.copy()
+            new_pq, new_hash = register_table(
+                restored_df,
+                table_name="dataset",
+                dataset_name=st.session_state.get("dataset_name") or "dataset",
+            )
+            st.session_state.df = restored_df
+            st.session_state.parquet_path = new_pq
+            st.session_state.dataset_hash = new_hash
             st.session_state.cleaning_applied = False
             st.session_state._sidebar_stats = None  # invalidate cached stats
             st.success("✅ Original data restored!")
             st.rerun()
 
 # ──────────────────────────────────────────────────────
-# TAB 4: Filter Builder
+# TAB 4: Filter Builder (st.form + DuckDB Parquet Query)
 # ──────────────────────────────────────────────────────
 
 with tab_filter:
@@ -281,48 +326,63 @@ with tab_filter:
         st.markdown(f"""
         <div class="why-badge">
             <strong>{icon("lightbulb", "#FBBF24", 16)} Why use this:</strong> Focus your analysis on specific segments — filter by vehicle type, date range, 
-            mileage bracket, or any combination. Filtered data flows to all other pages.
+            mileage bracket, or any combination. Filters run multi-threaded in DuckDB over Parquet without rerunning on every click.
         </div>
         """, unsafe_allow_html=True)
 
-        filtered_df = df.copy()
+        filter_cols = st.multiselect("Select columns to filter by", df.columns.tolist(), key="explorer_filter_cols")
+
+        numeric_filters = []
+        categorical_filters = []
+        text_filters = []
         active_filters = 0
 
-        filter_cols = st.multiselect("Select columns to filter by", df.columns.tolist())
+        if filter_cols:
+            with st.form("filter_builder_form"):
+                for col in filter_cols:
+                    st.markdown(f"**Filter: `{col}`**")
 
-        for col in filter_cols:
-            st.markdown(f"**Filter: `{col}`**")
+                    if pd.api.types.is_numeric_dtype(df[col]):
+                        min_val = float(df[col].min())
+                        max_val = float(df[col].max())
 
-            if pd.api.types.is_numeric_dtype(df[col]):
-                min_val = float(df[col].min())
-                max_val = float(df[col].max())
+                        if min_val < max_val:
+                            range_val = st.slider(
+                                f"Range for {col}",
+                                min_val, max_val, (min_val, max_val),
+                                key=f"filter_slider_{col}",
+                            )
+                            if range_val != (min_val, max_val):
+                                numeric_filters.append((col, float(range_val[0]), float(range_val[1])))
+                                active_filters += 1
+                    else:
+                        unique_vals = df[col].dropna().astype(str).unique().tolist()
+                        if len(unique_vals) <= 50:
+                            selected = st.multiselect(
+                                f"Select values for {col}",
+                                unique_vals,
+                                default=unique_vals,
+                                key=f"filter_multi_{col}",
+                            )
+                            if len(selected) < len(unique_vals):
+                                categorical_filters.append((col, tuple(selected)))
+                                active_filters += 1
+                        else:
+                            search_val = st.text_input(f"Search in {col}", key=f"filter_search_{col}")
+                            if search_val:
+                                text_filters.append((col, search_val))
+                                active_filters += 1
 
-                if min_val < max_val:
-                    range_val = st.slider(
-                        f"Range for {col}",
-                        min_val, max_val, (min_val, max_val),
-                        key=f"filter_slider_{col}"
-                    )
-                    filtered_df = filtered_df[(filtered_df[col] >= range_val[0]) & (filtered_df[col] <= range_val[1])]
-                    if range_val != (min_val, max_val):
-                        active_filters += 1
-            else:
-                unique_vals = df[col].dropna().unique().tolist()
-                if len(unique_vals) <= 50:
-                    selected = st.multiselect(
-                        f"Select values for {col}",
-                        unique_vals,
-                        default=unique_vals,
-                        key=f"filter_multi_{col}"
-                    )
-                    if len(selected) < len(unique_vals):
-                        filtered_df = filtered_df[filtered_df[col].isin(selected)]
-                        active_filters += 1
-                else:
-                    search_val = st.text_input(f"Search in {col}", key=f"filter_search_{col}")
-                    if search_val:
-                        filtered_df = filtered_df[filtered_df[col].astype(str).str.contains(search_val, case=False, na=False)]
-                        active_filters += 1
+                st.form_submit_button("🔍 Run DuckDB Filter", type="primary", use_container_width=True)
+
+        filtered_df = filter_parquet_duckdb(
+            parquet_path,
+            dataset_hash,
+            numeric_filters=tuple(numeric_filters),
+            categorical_filters=tuple(categorical_filters),
+            text_filters=tuple(text_filters),
+            _df_fallback=df,
+        )
 
         st.markdown("---")
 
@@ -333,7 +393,15 @@ with tab_filter:
         with col_apply:
             if active_filters > 0:
                 if st.button("✅ Apply Filter to All Pages", use_container_width=True, type="primary"):
+                    new_pq, new_hash = register_table(
+                        filtered_df,
+                        table_name="dataset",
+                        dataset_name=st.session_state.get("dataset_name") or "dataset",
+                    )
                     st.session_state.df = filtered_df
+                    st.session_state.parquet_path = new_pq
+                    st.session_state.dataset_hash = new_hash
+                    st.session_state._sidebar_stats = None
                     st.success(f"✅ Filtered data applied! {len(filtered_df):,} rows.")
                     st.rerun()
 

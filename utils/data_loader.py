@@ -2,136 +2,226 @@
 data_loader.py — Data ingestion utilities and sample automotive dataset generator.
 """
 
-import pandas as pd
-import numpy as np
+import hashlib
 import io
-import csv
-import streamlit as st
+import os
+import tempfile
 from datetime import datetime, timedelta
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+
 from utils import chunk_engine
-from utils.feather_cache import write_feather_cache, read_feather_cache, is_cache_valid, clear_cache
+from utils.duckdb_engine import (
+    HAS_DUCKDB,
+    compute_df_hash,
+    ensure_parquet,
+    get_duckdb_connection,
+    register_table,
+)
+from utils.feather_cache import (
+    clear_cache,
+    is_cache_valid,
+    read_feather_cache,
+    write_feather_cache,
+)
 
 
-def load_uploaded_file(uploaded_file):
-    """Load a user-uploaded file (CSV, JSON, XLSX) into a pandas DataFrame.
-    Uses Feather cache for zero-copy memory-mapped re-reads when available."""
+def _bytes_hash(raw_bytes: bytes) -> str:
+    """Fast 64KB-head + length hash for cache keying uploaded files."""
+    return hashlib.md5(raw_bytes[:65536] + len(raw_bytes).to_bytes(8, "little")).hexdigest()
+
+
+def _read_csv_via_duckdb(raw_bytes: bytes) -> pd.DataFrame | None:
+    """Parse CSV bytes via DuckDB read_csv_auto outside Python's GIL when available."""
+    if not HAS_DUCKDB:
+        return None
+    con = get_duckdb_connection()
+    if con is None:
+        return None
+
+    fd, tmp_csv = tempfile.mkstemp(prefix="ingest_", suffix=".csv")
     try:
-        name = uploaded_file.name.lower()
-        raw_bytes = uploaded_file.read()
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw_bytes)
+        cur = con.cursor()
+        try:
+            escaped = tmp_csv.replace("'", "''")
+            return cur.execute(
+                f"SELECT * FROM read_csv_auto('{escaped}', ignore_errors=false)"
+            ).fetchdf()
+        finally:
+            cur.close()
+    except Exception:
+        return None
+    finally:
+        if os.path.exists(tmp_csv):
+            os.remove(tmp_csv)
 
-        # Fast path: if feather cache matches, use zero-copy memory-mapped read
-        if is_cache_valid(raw_bytes):
-            df = read_feather_cache()
-            if df is not None:
-                return df, raw_bytes
 
-        if name.endswith('.json'):
-            df = pd.read_json(io.BytesIO(raw_bytes))
-        elif name.endswith(('.xlsx', '.xls')):
-            df = pd.read_excel(io.BytesIO(raw_bytes), engine='openpyxl')
-        elif name.endswith('.csv'):
+@st.cache_data(ttl=600, show_spinner=False)
+def _load_uploaded_bytes_cached(file_hash: str, filename: str, raw_bytes: bytes) -> pd.DataFrame | None:
+    """Parse uploaded CSV/JSON/XLSX once per content hash and cache for 10 minutes."""
+    name = filename.lower()
+
+    if is_cache_valid(raw_bytes):
+        cached_df = read_feather_cache(raw_bytes=raw_bytes)
+        if cached_df is not None:
+            return cached_df
+
+    if name.endswith(".json"):
+        df = pd.read_json(io.BytesIO(raw_bytes))
+    elif name.endswith((".xlsx", ".xls")):
+        df = pd.read_excel(io.BytesIO(raw_bytes), engine="openpyxl")
+    elif name.endswith(".csv"):
+        df = _read_csv_via_duckdb(raw_bytes)
+        if df is None:
             try:
-                df = pd.read_csv(io.BytesIO(raw_bytes), encoding='utf-8', engine='pyarrow')
+                df = pd.read_csv(io.BytesIO(raw_bytes), encoding="utf-8", engine="pyarrow")
             except Exception:
-                df = pd.read_csv(io.BytesIO(raw_bytes), encoding='cp1252')
-        else:
-            st.error(f"Unsupported file format: {name}")
-            return None, None
+                df = pd.read_csv(io.BytesIO(raw_bytes), encoding="cp1252")
+    else:
+        return None
 
-        # Write to feather cache for future zero-copy reads
-        write_feather_cache(df, raw_bytes)
-
-        return df, raw_bytes
-    except Exception as e:
-        st.error(f"Error loading file: {str(e)}")
-        return None, None
+    write_feather_cache(df, raw_bytes)
+    ensure_parquet(df, dataset_name=filename)
+    return df
 
 
-def load_uploaded_file_chunked(raw_bytes, filename, mode='chunk'):
-    """
-    Load an uploaded file using the chunk engine.
-    Writes result to Feather cache for zero-copy re-reads.
-    """
-    try:
-        name = filename.lower()
+@st.cache_data(ttl=600, show_spinner=False)
+def _load_chunked_bytes_cached(
+    file_hash: str,
+    filename: str,
+    raw_bytes: bytes,
+    mode: str,
+) -> tuple[pd.DataFrame | None, dict | None]:
+    """Load large uploaded CSV/JSON/XLSX once per (file_hash, mode) and cache for 10 minutes."""
+    name = filename.lower()
 
-        # Fast path: feather cache hit
-        if is_cache_valid(raw_bytes):
-            df = read_feather_cache()
-            if df is not None:
-                metadata = {
-                    'total_rows': len(df), 'sample_rows': len(df),
-                    'columns': len(df.columns), 'strategy': 'feather_cache',
-                    'file_size_mb': round(chunk_engine.get_file_size_mb(raw_bytes), 1),
-                    'sampled': False,
-                }
-                return df, metadata
-
-        # Chunk engine only supports CSV — other formats are always loaded fully
-        if not name.endswith('.csv'):
-            if name.endswith('.json'):
-                df = pd.read_json(io.BytesIO(raw_bytes))
-            elif name.endswith(('.xlsx', '.xls')):
-                df = pd.read_excel(io.BytesIO(raw_bytes), engine='openpyxl')
-            else:
-                st.error(f"Unsupported file format: {filename}")
-                return None, None
-
+    if is_cache_valid(raw_bytes):
+        df = read_feather_cache(raw_bytes=raw_bytes)
+        if df is not None:
             metadata = {
-                'total_rows': len(df), 'sample_rows': len(df),
-                'columns': len(df.columns), 'strategy': 'full_load',
-                'file_size_mb': round(chunk_engine.get_file_size_mb(raw_bytes), 1),
-                'sampled': False,
+                "total_rows": len(df),
+                "sample_rows": len(df),
+                "columns": len(df.columns),
+                "strategy": "feather_cache",
+                "file_size_mb": round(chunk_engine.get_file_size_mb(raw_bytes), 1),
+                "sampled": False,
             }
-            write_feather_cache(df, raw_bytes)
             return df, metadata
 
-        # CSV — use chunk engine based on selected mode
-        if mode == 'chunk':
-            df, metadata = chunk_engine.load_csv_chunked(raw_bytes)
+    if not name.endswith(".csv"):
+        df = _load_uploaded_bytes_cached(file_hash, filename, raw_bytes)
+        if df is None:
+            return None, None
+        metadata = {
+            "total_rows": len(df),
+            "sample_rows": len(df),
+            "columns": len(df.columns),
+            "strategy": "full_load",
+            "file_size_mb": round(chunk_engine.get_file_size_mb(raw_bytes), 1),
+            "sampled": False,
+        }
+        return df, metadata
+
+    if mode == "chunk":
+        df, metadata = chunk_engine.load_csv_chunked(raw_bytes)
+    else:
+        df = _read_csv_via_duckdb(raw_bytes)
+        if df is not None:
+            metadata = {
+                "total_rows": len(df),
+                "sample_rows": len(df),
+                "columns": len(df.columns),
+                "strategy": "duckdb_full_load",
+                "file_size_mb": round(chunk_engine.get_file_size_mb(raw_bytes), 1),
+                "sampled": False,
+            }
         else:
             df, metadata = chunk_engine.load_csv_full(raw_bytes)
 
-        # Cache the result for zero-copy re-reads
-        write_feather_cache(df, raw_bytes)
+    write_feather_cache(df, raw_bytes)
+    ensure_parquet(df, dataset_name=filename)
+    return df, metadata
 
-        return df, metadata
 
+def load_uploaded_file(uploaded_file):
+    """Load a user-uploaded file (CSV, JSON, XLSX) into a cached pandas DataFrame."""
+    try:
+        name = uploaded_file.name.lower()
+        if not name.endswith((".csv", ".json", ".xlsx", ".xls")):
+            st.error(f"Unsupported file format: {name}")
+            return None, None
+
+        raw_bytes = uploaded_file.read()
+        fhash = _bytes_hash(raw_bytes)
+        df = _load_uploaded_bytes_cached(fhash, uploaded_file.name, raw_bytes)
+        if df is None:
+            st.error(f"Unsupported file format: {name}")
+            return None, None
+        return df.copy(), raw_bytes
     except Exception as e:
         st.error(f"Error loading file: {str(e)}")
         return None, None
 
 
-def get_column_info(df):
-    """Get comprehensive column metadata for a DataFrame."""
+def load_uploaded_file_chunked(raw_bytes, filename, mode="chunk"):
+    """Load an uploaded file using cached DuckDB/chunk ingestion."""
+    try:
+        name = filename.lower()
+        if not name.endswith((".csv", ".json", ".xlsx", ".xls")):
+            st.error(f"Unsupported file format: {filename}")
+            return None, None
+
+        fhash = _bytes_hash(raw_bytes)
+        df, metadata = _load_chunked_bytes_cached(fhash, filename, raw_bytes, mode)
+        if df is None:
+            st.error(f"Unsupported file format: {filename}")
+            return None, None
+        return df.copy(), metadata
+    except Exception as e:
+        st.error(f"Error loading file: {str(e)}")
+        return None, None
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _get_column_info_cached(df_hash: str, _df: pd.DataFrame):
+    """Cached column profiling keyed on content hash."""
     info = []
-    for col in df.columns:
+    for col in _df.columns:
         col_data = {
             'column': col,
-            'dtype': str(df[col].dtype),
-            'non_null': df[col].notna().sum(),
-            'null_count': df[col].isna().sum(),
-            'null_pct': round(df[col].isna().mean() * 100, 1),
-            'unique': df[col].nunique(),
-            'unique_pct': round(df[col].nunique() / len(df) * 100, 1) if len(df) > 0 else 0,
+            'dtype': str(_df[col].dtype),
+            'non_null': int(_df[col].notna().sum()),
+            'null_count': int(_df[col].isna().sum()),
+            'null_pct': round(float(_df[col].isna().mean() * 100), 1),
+            'unique': int(_df[col].nunique()),
+            'unique_pct': round(float(_df[col].nunique() / len(_df) * 100), 1) if len(_df) > 0 else 0,
         }
-        if pd.api.types.is_numeric_dtype(df[col]):
+        if pd.api.types.is_numeric_dtype(_df[col]):
             col_data['category'] = 'numeric'
-            col_data['mean'] = round(df[col].mean(), 2) if df[col].notna().any() else None
-            col_data['std'] = round(df[col].std(), 2) if df[col].notna().any() else None
-            col_data['min'] = df[col].min() if df[col].notna().any() else None
-            col_data['max'] = df[col].max() if df[col].notna().any() else None
-        elif pd.api.types.is_datetime64_any_dtype(df[col]):
+            col_data['mean'] = round(float(_df[col].mean()), 2) if _df[col].notna().any() else None
+            col_data['std'] = round(float(_df[col].std()), 2) if _df[col].notna().any() else None
+            col_data['min'] = _df[col].min() if _df[col].notna().any() else None
+            col_data['max'] = _df[col].max() if _df[col].notna().any() else None
+        elif pd.api.types.is_datetime64_any_dtype(_df[col]):
             col_data['category'] = 'datetime'
         else:
             col_data['category'] = 'categorical'
-            if df[col].nunique() <= 20:
-                col_data['top_values'] = df[col].value_counts().head(5).to_dict()
+            if _df[col].nunique() <= 20:
+                col_data['top_values'] = _df[col].value_counts().head(5).to_dict()
         info.append(col_data)
     return info
 
 
-@st.cache_data
+def get_column_info(df):
+    """Get comprehensive column metadata for a DataFrame (cached across sessions)."""
+    return _get_column_info_cached(compute_df_hash(df), df)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
 def generate_ev_fleet_data(n=500):
     """Generate realistic Electric Vehicle fleet performance dataset."""
     np.random.seed(42)
@@ -182,7 +272,7 @@ def generate_ev_fleet_data(n=500):
     return df
 
 
-@st.cache_data
+@st.cache_data(ttl=600, show_spinner=False)
 def generate_recall_data(n=300):
     """Generate vehicle recall and reliability dataset."""
     np.random.seed(123)
@@ -222,7 +312,7 @@ def generate_recall_data(n=300):
     return df
 
 
-@st.cache_data
+@st.cache_data(ttl=600, show_spinner=False)
 def generate_fleet_telemetry(n=1000):
     """Generate fleet telemetry and emissions dataset."""
     np.random.seed(77)

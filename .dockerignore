@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.cache/
+.parquet_cache/
+crash_dump/
+saved_projects/
+local_model/
+.git/
+.streamlit/secrets.toml

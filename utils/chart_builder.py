@@ -102,10 +102,11 @@ def _apply_theme(fig, height=450):
     return fig
 
 
-def create_chart(df, chart_type, x_col, y_col=None, agg='Mean', color_col=None, title=None, height=450):
+def create_chart(df, chart_type, x_col, y_col=None, agg='Mean', color_col=None, title=None, height=450, parquet_path=None, dataset_hash=None):
     """
     Universal chart factory.
-    Supported types: Bar, Line, Scatter, Area, Pie, Donut, Histogram, Box, Heatmap, Violin
+    Supported types: Bar, Line, Scatter, Area, Pie, Donut, Histogram, Box, Heatmap, Violin.
+    Uses DuckDB + Parquet GROUP BY when ``parquet_path`` is provided.
     """
     chart_type = chart_type.lower()
     colors = _build_chart_colors()
@@ -113,22 +114,29 @@ def create_chart(df, chart_type, x_col, y_col=None, agg='Mean', color_col=None, 
     if title is None:
         title = f"{chart_type.title()} Chart: {y_col or x_col}"
     
-    # Aggregate data if needed
+    # Aggregate data if needed (prefer multi-threaded DuckDB over Parquet)
     if y_col and agg and chart_type not in ('scatter', 'histogram', 'box', 'violin', 'heatmap'):
-        agg_map = {
-            'Mean': 'mean', 'Sum': 'sum', 'Count': 'count',
-            'Min': 'min', 'Max': 'max', 'Median': 'median'
-        }
-        agg_func = agg_map.get(agg, 'mean')
-        
-        group_cols = [x_col]
-        if color_col and color_col != x_col:
-            group_cols.append(color_col)
-        
-        try:
-            plot_df = df.groupby(group_cols, observed=True)[y_col].agg(agg_func).reset_index()
-        except Exception:
-            plot_df = df
+        if parquet_path:
+            from utils.duckdb_engine import aggregate_for_chart_duckdb, compute_df_hash
+            d_hash = dataset_hash or compute_df_hash(df)
+            plot_df = aggregate_for_chart_duckdb(
+                parquet_path, d_hash, x_col, y_col, agg=agg, color_col=color_col, _df_fallback=df
+            )
+        else:
+            agg_map = {
+                'Mean': 'mean', 'Sum': 'sum', 'Count': 'count',
+                'Min': 'min', 'Max': 'max', 'Median': 'median'
+            }
+            agg_func = agg_map.get(agg, 'mean')
+            
+            group_cols = [x_col]
+            if color_col and color_col != x_col:
+                group_cols.append(color_col)
+            
+            try:
+                plot_df = df.groupby(group_cols, observed=True)[y_col].agg(agg_func).reset_index()
+            except Exception:
+                plot_df = df
     else:
         plot_df = df
     
