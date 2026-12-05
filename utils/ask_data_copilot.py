@@ -13,14 +13,14 @@ import json
 import logging
 import os
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
 import streamlit as st
 
-from utils.chart_builder import _apply_theme, _build_chart_colors
+if TYPE_CHECKING:
+    import plotly.graph_objects as go
+
 from utils.duckdb_engine import (
     HAS_DUCKDB,
     get_compute_semaphore,
@@ -243,9 +243,15 @@ def _is_date_like_series(series: pd.Series, col_name: str) -> bool:
     return False
 
 
-def auto_chart(result_df: pd.DataFrame, question: str = "") -> go.Figure | None:
+def auto_chart(result_df: pd.DataFrame, question: str = "") -> "go.Figure | None":
     """Automatically build a themed Plotly figure when query output is chartable."""
     if result_df is None or result_df.empty or result_df.shape[1] < 2 or len(result_df) < 2:
+        return None
+
+    try:
+        import plotly.express as px
+        from utils.chart_builder import _apply_theme, _build_chart_colors
+    except ImportError:
         return None
 
     colors = _build_chart_colors()
@@ -337,22 +343,19 @@ def render_copilot_tab(
         st.info("Load a dataset first to start asking questions.")
         return
 
-    if not HAS_DUCKDB:
-        st.warning(
-            "⚠️ `duckdb` is not installed in this Python environment. "
-            "Install dependencies with `pip install -r requirements.txt` to enable SQL queries."
-        )
-        return
-
     if not parquet_path or not os.path.exists(parquet_path):
         parquet_path, _ = register_table(df, table_name="dataset", dataset_name=dataset_name)
+
+    engine_label = "DuckDB Parquet engine" if HAS_DUCKDB else "SQLite fallback (`pip install duckdb` for multi-threaded Parquet)"
+    if not HAS_DUCKDB:
+        st.info("ℹ️ `duckdb` is not installed yet — running read-only SQL via built-in SQLite fallback. Install `duckdb` for C++ Parquet speed.")
 
     provider, client = get_llm_client()
     if client is None:
         st.warning(
             "⚠️ **No AI API key configured.** Set `OPENAI_API_KEY` or `GEMINI_API_KEY` "
-            "(as an environment variable or in `.streamlit/secrets.toml`) to enable the "
-            "Ask Your Fleet / Sales Data Copilot."
+            "(as an environment variable or in `.streamlit/secrets.toml`) for natural-language SQL generation. "
+            "You can still run read-only `SELECT ... FROM dataset` queries directly below!"
         )
         with st.expander("Preview extracted dataset schema (sent to the LLM when configured)", expanded=False):
             schema_preview = get_table_schema(df, parquet_path=parquet_path)
@@ -363,7 +366,6 @@ def render_copilot_tab(
                     "sample_rows": schema_preview["sample_rows"],
                 }
             )
-        return
 
     history_key = f"copilot_history_{key_prefix}"
     if history_key not in st.session_state:
@@ -371,8 +373,11 @@ def render_copilot_tab(
 
     header_col, clear_col = st.columns([5, 1])
     with header_col:
-        provider_label = "OpenAI (`gpt-4o-mini`)" if provider == "openai" else "Gemini (`gemini-2.0-flash`)"
-        st.caption(f"Connected to {provider_label} • Read-only DuckDB Parquet engine (`LIMIT {MAX_COPILOT_ROWS}`)")
+        if client is not None:
+            provider_label = "OpenAI (`gpt-4o-mini`)" if provider == "openai" else "Gemini (`gemini-2.0-flash`)"
+            st.caption(f"Connected to {provider_label} • Read-only {engine_label} (`LIMIT {MAX_COPILOT_ROWS}`)")
+        else:
+            st.caption(f"Direct SQL mode (no LLM key) • Read-only {engine_label} (`LIMIT {MAX_COPILOT_ROWS}`)")
     with clear_col:
         if st.button("Clear Chat", key=f"{key_prefix}_copilot_clear", use_container_width=True):
             st.session_state[history_key] = []
@@ -382,7 +387,7 @@ def render_copilot_tab(
             _render_message_payload(msg, idx)
 
     prompt = st.chat_input(
-        "Ask about your fleet or sales data (e.g. 'Average battery health by model')...",
+        "Ask about your fleet/sales data (or enter a SELECT query on `dataset`)...",
         key=f"{key_prefix}_copilot_chat_input",
     )
     if not prompt:
@@ -394,10 +399,24 @@ def render_copilot_tab(
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        with st.spinner("Translating question to DuckDB SQL and querying Parquet..."):
+        with st.spinner("Translating question to SQL and querying dataset..."):
             try:
-                schema = get_table_schema(df, parquet_path=parquet_path)
-                raw_sql = generate_sql(prompt, schema, provider, client)
+                if client is None:
+                    stripped = prompt.strip()
+                    if stripped.upper().startswith(("SELECT ", "WITH ")):
+                        raw_sql = stripped
+                    else:
+                        err_text = (
+                            "⚠️ No `OPENAI_API_KEY` or `GEMINI_API_KEY` is configured to translate natural language. "
+                            "Either configure a key or type a direct `SELECT ... FROM dataset` query."
+                        )
+                        st.warning(err_text)
+                        st.session_state[history_key].append({"role": "assistant", "content": err_text})
+                        return
+                else:
+                    schema = get_table_schema(df, parquet_path=parquet_path)
+                    raw_sql = generate_sql(prompt, schema, provider, client)
+
                 is_valid, validated_or_err = validate_sql(raw_sql, max_rows=MAX_COPILOT_ROWS)
 
                 if not is_valid:

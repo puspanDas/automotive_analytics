@@ -363,7 +363,7 @@ def _find_compiler():
     try:
         result = subprocess.run(["cl"], capture_output=True, timeout=5)
         return "msvc"
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         pass
 
     # Try g++ (MinGW or WSL)
@@ -371,7 +371,7 @@ def _find_compiler():
         result = subprocess.run(["g++", "--version"], capture_output=True, timeout=5)
         if result.returncode == 0:
             return "gcc"
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         pass
 
     # Try clang
@@ -379,7 +379,7 @@ def _find_compiler():
         result = subprocess.run(["clang++", "--version"], capture_output=True, timeout=5)
         if result.returncode == 0:
             return "clang"
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         pass
 
     return None

@@ -182,6 +182,16 @@ def test_streamlit_apptest() -> None:
     assert at.session_state["parquet_path"] is not None
     assert at.session_state["dataset_hash"] is not None
 
+    # Submit a direct read-only SQL query in the Ask Your Data Copilot tab
+    assert len(at.chat_input) == 1, "Expected chat_input inside Ask Your Data tab"
+    at.chat_input[0].set_value(
+        "SELECT Model, AVG(Battery_Health_Pct) AS avg_health FROM dataset GROUP BY Model"
+    ).run()
+    assert not at.exception, f"Copilot SQL query raised exception: {at.exception}"
+    history = at.session_state["copilot_history_home"]
+    assert len(history) == 2 and "Returned" in history[-1]["content"]
+    assert isinstance(history[-1]["figure"], go.Figure)
+
 
 if __name__ == "__main__":
     for fn in (

@@ -17,6 +17,7 @@ import hashlib
 import logging
 import os
 import re
+import sqlite3
 import tempfile
 import threading
 from typing import Any
@@ -258,39 +259,52 @@ def query(
     parquet_path: str | None = None,
     df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """Execute a read-only SQL query via DuckDB and return a DataFrame.
+    """Execute a read-only SQL query via DuckDB (with in-memory SQLite fallback).
 
     Prefers scanning the immutable Parquet file on a thread-safe cursor of the
     shared DuckDB resource; falls back to an isolated ephemeral connection if
-    only an in-memory DataFrame is supplied. Returns an empty DataFrame on error.
+    only an in-memory DataFrame is supplied or DuckDB is not yet installed.
     """
-    if not HAS_DUCKDB:
-        logger.error("DuckDB query attempted but duckdb is not installed.")
-        return pd.DataFrame()
+    if HAS_DUCKDB:
+        if parquet_path and os.path.exists(parquet_path):
+            con = get_duckdb_connection()
+            if con is not None:
+                cur = con.cursor()
+                try:
+                    rewritten = _rewrite_table_ref(sql, table_name, parquet_path)
+                    return cur.execute(rewritten).fetchdf()
+                except Exception as exc:
+                    logger.warning("DuckDB Parquet query failed: %s | SQL: %s", exc, sql)
+                    raise
+                finally:
+                    cur.close()
 
-    if parquet_path and os.path.exists(parquet_path):
-        con = get_duckdb_connection()
-        if con is not None:
-            cur = con.cursor()
+        if df is not None:
+            ephemeral = duckdb.connect(database=":memory:", read_only=False)
             try:
-                rewritten = _rewrite_table_ref(sql, table_name, parquet_path)
-                return cur.execute(rewritten).fetchdf()
+                ephemeral.register(table_name, df)
+                return ephemeral.execute(sql).fetchdf()
             except Exception as exc:
-                logger.warning("DuckDB Parquet query failed: %s | SQL: %s", exc, sql)
+                logger.warning("DuckDB in-memory query failed: %s | SQL: %s", exc, sql)
                 raise
             finally:
-                cur.close()
+                ephemeral.close()
 
-    if df is not None:
-        ephemeral = duckdb.connect(database=":memory:", read_only=False)
+    # Fallback when duckdb package is not yet installed: read-only ephemeral SQLite
+    source_df = df
+    if source_df is None and parquet_path and os.path.exists(parquet_path):
+        source_df = pd.read_parquet(parquet_path)
+
+    if source_df is not None:
+        sqlite_con = sqlite3.connect(":memory:")
         try:
-            ephemeral.register(table_name, df)
-            return ephemeral.execute(sql).fetchdf()
+            source_df.to_sql(table_name, sqlite_con, index=False, if_exists="replace")
+            return pd.read_sql_query(sql, sqlite_con)
         except Exception as exc:
-            logger.warning("DuckDB in-memory query failed: %s | SQL: %s", exc, sql)
+            logger.warning("SQLite fallback query failed: %s | SQL: %s", exc, sql)
             raise
         finally:
-            ephemeral.close()
+            sqlite_con.close()
 
     return pd.DataFrame()
 

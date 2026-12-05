@@ -135,7 +135,7 @@ def _load_chunked_bytes_cached(
                 "total_rows": len(df),
                 "sample_rows": len(df),
                 "columns": len(df.columns),
-                "strategy": "duckdb_full_load",
+                "strategy": "full_load",
                 "file_size_mb": round(chunk_engine.get_file_size_mb(raw_bytes), 1),
                 "sampled": False,
             }
