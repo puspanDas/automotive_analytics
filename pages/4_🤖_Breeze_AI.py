@@ -67,58 +67,61 @@ def _condense_results_for_llm(results):
 
 
 def _call_briefing_api(condensed_text):
-    """Generate a 2-bullet executive briefing.
-    On cloud: uses Gemini API. On local: uses Local Qwen.
-    Falls back gracefully if neither is available.
+    """Generate a 2-bullet executive briefing via Gemini or OpenAI API.
+    Falls back gracefully if no API key is configured.
     """
     prompt = (
         f"Data analysis results: {condensed_text}\n"
         f"Write exactly 2 concise executive bullet points summarizing the key findings. "
         f"Be professional and actionable. No intro, no greeting. Just 2 bullets."
     )
-    
-    # Detect cloud environment
+
+    gemini_key = ""
+    openai_key = ""
     try:
-        from utils.cloud_detect import is_cloud
-        _on_cloud = is_cloud()
-    except ImportError:
-        _on_cloud = False
-    
-    if _on_cloud:
-        # Use Gemini API on cloud
-        try:
-            import requests
-            api_key = ""
+        gemini_key = st.secrets.get("GEMINI_API_KEY", os.environ.get("GEMINI_API_KEY", ""))
+        openai_key = st.secrets.get("OPENAI_API_KEY", os.environ.get("OPENAI_API_KEY", ""))
+    except Exception:
+        gemini_key = os.environ.get("GEMINI_API_KEY", "")
+        openai_key = os.environ.get("OPENAI_API_KEY", "")
+
+    if gemini_key:
+        last_err = ""
+        for model_name in ("gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash-lite"):
             try:
-                api_key = st.secrets.get("GEMINI_API_KEY", os.environ.get("GEMINI_API_KEY", ""))
-            except Exception:
-                api_key = os.environ.get("GEMINI_API_KEY", "")
-            
-            if not api_key:
-                return "⚠️ Gemini API key not configured. Add it in Streamlit Cloud Secrets."
-            
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={api_key}"
-            data = {"contents": [{"parts": [{"text": prompt}]}]}
-            resp = requests.post(url, headers={'Content-Type': 'application/json'}, json=data, timeout=30)
-            if resp.status_code == 200:
-                result = resp.json()
-                try:
-                    return result['candidates'][0]['content']['parts'][0]['text']
-                except (KeyError, IndexError):
-                    return "⚠️ Gemini returned an unexpected response format."
-            else:
-                return f"⚠️ Gemini API Error {resp.status_code}: {resp.text[:200]}"
-        except Exception as e:
-            return f"⚠️ Briefing generation failed: {str(e)}"
-    else:
-        # Use Local Qwen on local machine
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+                data = {"contents": [{"parts": [{"text": prompt}]}]}
+                resp = requests.post(
+                    url,
+                    headers={"Content-Type": "application/json", "x-goog-api-key": gemini_key},
+                    json=data,
+                    timeout=30,
+                )
+                if resp.status_code == 200:
+                    result = resp.json()
+                    try:
+                        return result['candidates'][0]['content']['parts'][0]['text']
+                    except (KeyError, IndexError):
+                        return "⚠️ Gemini returned an unexpected response format."
+                last_err = f"HTTP {resp.status_code}"
+            except Exception as e:
+                last_err = str(e).replace(gemini_key, "***")
+        return f"⚠️ Gemini API unavailable ({last_err})."
+
+    if openai_key:
         try:
-            from utils.local_llm import call_local_qwen
-            return call_local_qwen(prompt)
-        except ImportError:
-            return "⚠️ Local Qwen not available. Install transformers and torch."
+            import openai
+            client = openai.OpenAI(api_key=openai_key)
+            resp = client.chat.completions.create(
+                model="gpt-4o-mini",
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=200,
+            )
+            return resp.choices[0].message.content or ""
         except Exception as e:
-            return f"⚠️ Local AI Error: {str(e)}"
+            return f"⚠️ OpenAI Error: {str(e)}"
+
+    return "⚠️ No `GEMINI_API_KEY` or `OPENAI_API_KEY` configured. Add one in `.streamlit/secrets.toml` or environment variables."
 
 from utils.breeze_engine import (
     run_full_analysis, generate_summary, find_correlations,

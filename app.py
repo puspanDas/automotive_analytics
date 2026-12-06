@@ -699,7 +699,7 @@ if st.session_state.df is not None:
 
     with tab_copilot:
         st.markdown(f'### {icon("chat", "#8B5CF6")} Ask Your Fleet / Sales Data', unsafe_allow_html=True)
-        st.markdown("*Ask natural-language questions — translated into validated, read-only DuckDB SQL (`LIMIT 500`) with automatic Plotly charts.*")
+        st.markdown("*Ask natural-language questions — answered offline via TF-IDF, DuckDB (`LIMIT 500`), Decision-Tree rules & ANOVA (or optional Cloud LLM SQL).*")
         render_copilot_tab(
             df,
             parquet_path=st.session_state.get("parquet_path"),

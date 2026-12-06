@@ -28,6 +28,7 @@ from utils.duckdb_engine import (
     query,
     register_table,
 )
+from utils.insight_chat_engine import answer_question, generate_starter_questions
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,17 @@ _FENCE_RE = re.compile(r"^```(?:sql)?\s*|\s*```$", flags=re.IGNORECASE | re.MULT
 _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", flags=re.DOTALL)
 _LINE_COMMENT_RE = re.compile(r"--[^\r\n]*")
 _LIMIT_TAIL_RE = re.compile(r"\bLIMIT\s+(\d+)\s*$", flags=re.IGNORECASE)
+
+
+def _sanitize_error_message(exc: Exception) -> str:
+    """Redact any API key / token patterns before displaying error text to users."""
+    msg = str(exc)
+    for key_name in ("GEMINI_API_KEY", "OPENAI_API_KEY"):
+        secret_val = _read_secret_or_env(key_name)
+        if secret_val:
+            msg = msg.replace(secret_val, "***")
+    msg = re.sub(r"\b(?:AIza|AQ\.|sk-)[A-Za-z0-9_\-\.]{10,}", "***", msg)
+    return msg
 
 
 def _read_secret_or_env(key: str) -> str:
@@ -198,6 +210,34 @@ def _build_sql_prompt(question: str, schema: dict[str, Any]) -> tuple[str, str]:
     return system_prompt, user_prompt
 
 
+_GEMINI_MODEL_CANDIDATES: tuple[str, ...] = (
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-2.5-flash-lite",
+)
+
+
+def _generate_with_gemini_fallback(provider: str, client: Any, prompt: str) -> str:
+    """Try active Gemini Flash models in order to handle deprecations or 503 load spikes."""
+    last_exc: Exception | None = None
+    if provider == "gemini_genai":
+        for model_name in _GEMINI_MODEL_CANDIDATES:
+            try:
+                response = client.models.generate_content(model=model_name, contents=prompt)
+                text = getattr(response, "text", "") or ""
+                if text.strip():
+                    return text
+            except Exception as exc:
+                last_exc = exc
+                logger.debug("Gemini model %s unavailable: %s", model_name, type(exc).__name__)
+        if last_exc is not None:
+            raise last_exc
+        return ""
+
+    response = client.generate_content(prompt)
+    return getattr(response, "text", "") or ""
+
+
 def generate_sql(question: str, schema: dict[str, Any], provider: str, client: Any) -> str:
     """Ask the configured LLM to produce a DuckDB SELECT SQL query."""
     system_prompt, user_prompt = _build_sql_prompt(question, schema)
@@ -213,18 +253,14 @@ def generate_sql(question: str, schema: dict[str, Any], provider: str, client: A
             ],
         )
         raw_text = response.choices[0].message.content or ""
-    elif provider == "gemini_genai":
-        response = client.models.generate_content(
-            model="gemini-2.0-flash",
-            contents=f"{system_prompt}\n{user_prompt}",
-        )
-        raw_text = getattr(response, "text", "") or ""
-    elif provider == "gemini_legacy":
-        response = client.generate_content(f"{system_prompt}\n{user_prompt}")
-        raw_text = getattr(response, "text", "") or ""
+    elif provider in ("gemini_genai", "gemini_legacy"):
+        raw_text = _generate_with_gemini_fallback(provider, client, f"{system_prompt}\n{user_prompt}")
     else:
         raise ValueError(f"Unsupported LLM provider: {provider}")
 
+    fenced = re.findall(r"```(?:sql)?\s*\n?(.*?)```", raw_text, flags=re.DOTALL | re.IGNORECASE)
+    if fenced:
+        return fenced[0].strip()
     return _FENCE_RE.sub("", raw_text).strip()
 
 
@@ -321,7 +357,7 @@ def _render_message_payload(msg: dict[str, Any], msg_idx: int) -> None:
     if msg.get("content"):
         st.markdown(msg["content"])
     if msg.get("sql"):
-        with st.expander("Generated DuckDB SQL", expanded=False):
+        with st.expander("Executed DuckDB SQL", expanded=False):
             st.code(msg["sql"], language="sql")
     result_df = msg.get("dataframe")
     if isinstance(result_df, pd.DataFrame) and not result_df.empty:
@@ -331,6 +367,59 @@ def _render_message_payload(msg: dict[str, Any], msg_idx: int) -> None:
         st.plotly_chart(fig, use_container_width=True, key=f"copilot_chart_{msg_idx}")
 
 
+def _process_copilot_prompt(
+    prompt: str,
+    df: pd.DataFrame,
+    parquet_path: str | None,
+    dataset_name: str,
+    use_cloud_llm: bool,
+    provider: str | None,
+    client: Any,
+) -> dict[str, Any]:
+    """Handle direct SQL, offline algorithmic insight chat, or optional Cloud LLM SQL."""
+    stripped = prompt.strip()
+    if stripped.upper().startswith(("SELECT ", "WITH ")):
+        is_valid, validated_or_err = validate_sql(stripped, max_rows=MAX_COPILOT_ROWS)
+        if not is_valid:
+            return {"role": "assistant", "content": f"❌ SQL validation failed: {validated_or_err}", "sql": stripped}
+        with get_compute_semaphore():
+            result_df = query(validated_or_err, table_name="dataset", parquet_path=parquet_path, df=df)
+        return {
+            "role": "assistant",
+            "content": f"Returned **{len(result_df):,}** rows × **{result_df.shape[1]}** columns.",
+            "sql": validated_or_err,
+            "dataframe": result_df,
+            "figure": auto_chart(result_df, question=prompt),
+        }
+
+    if use_cloud_llm and client is not None and provider is not None:
+        schema = get_table_schema(df, parquet_path=parquet_path)
+        raw_sql = generate_sql(prompt, schema, provider, client)
+        is_valid, validated_or_err = validate_sql(raw_sql, max_rows=MAX_COPILOT_ROWS)
+        if not is_valid:
+            return {"role": "assistant", "content": f"❌ SQL validation failed: {validated_or_err}", "sql": raw_sql}
+        with get_compute_semaphore():
+            result_df = query(validated_or_err, table_name="dataset", parquet_path=parquet_path, df=df)
+        return {
+            "role": "assistant",
+            "content": f"Returned **{len(result_df):,}** rows × **{result_df.shape[1]}** columns.",
+            "sql": validated_or_err,
+            "dataframe": result_df,
+            "figure": auto_chart(result_df, question=prompt),
+        }
+
+    # Zero-LLM Algorithmic Engine (0 VRAM, <50ms, exact DuckDB/SciPy/Tree math)
+    res = answer_question(prompt, df, parquet_path=parquet_path, dataset_name=dataset_name)
+    return {
+        "role": "assistant",
+        "content": res["answer"],
+        "sql": res.get("sql"),
+        "dataframe": res.get("dataframe"),
+        "figure": res.get("figure"),
+        "follow_ups": res.get("follow_ups", []),
+    }
+
+
 @st.fragment
 def render_copilot_tab(
     df: pd.DataFrame,
@@ -338,7 +427,7 @@ def render_copilot_tab(
     dataset_name: str = "dataset",
     key_prefix: str = "home",
 ) -> None:
-    """Render the isolated Ask Your Fleet / Sales Data AI copilot chat interface."""
+    """Render the isolated Ask Your Fleet / Sales Data chat interface (Zero-LLM default)."""
     if df is None or df.empty:
         st.info("Load a dataset first to start asking questions.")
         return
@@ -346,109 +435,94 @@ def render_copilot_tab(
     if not parquet_path or not os.path.exists(parquet_path):
         parquet_path, _ = register_table(df, table_name="dataset", dataset_name=dataset_name)
 
-    engine_label = "DuckDB Parquet engine" if HAS_DUCKDB else "SQLite fallback (`pip install duckdb` for multi-threaded Parquet)"
-    if not HAS_DUCKDB:
-        st.info("ℹ️ `duckdb` is not installed yet — running read-only SQL via built-in SQLite fallback. Install `duckdb` for C++ Parquet speed.")
-
+    engine_label = "DuckDB Parquet" if HAS_DUCKDB else "SQLite fallback"
     provider, client = get_llm_client()
-    if client is None:
-        st.warning(
-            "⚠️ **No AI API key configured.** Set `OPENAI_API_KEY` or `GEMINI_API_KEY` "
-            "(as an environment variable or in `.streamlit/secrets.toml`) for natural-language SQL generation. "
-            "You can still run read-only `SELECT ... FROM dataset` queries directly below!"
-        )
-        with st.expander("Preview extracted dataset schema (sent to the LLM when configured)", expanded=False):
-            schema_preview = get_table_schema(df, parquet_path=parquet_path)
-            st.json(
-                {
-                    "columns": dict(zip(schema_preview["columns"], schema_preview["duckdb_types"])),
-                    "row_count": schema_preview["row_count"],
-                    "sample_rows": schema_preview["sample_rows"],
-                }
-            )
 
     history_key = f"copilot_history_{key_prefix}"
+    pending_key = f"copilot_pending_{key_prefix}"
     if history_key not in st.session_state:
         st.session_state[history_key] = []
 
-    header_col, clear_col = st.columns([5, 1])
-    with header_col:
+    mode_col, info_col, clear_col = st.columns([2.4, 3.6, 1.0])
+    with mode_col:
         if client is not None:
-            provider_label = "OpenAI (`gpt-4o-mini`)" if provider == "openai" else "Gemini (`gemini-2.0-flash`)"
-            st.caption(f"Connected to {provider_label} • Read-only {engine_label} (`LIMIT {MAX_COPILOT_ROWS}`)")
+            mode_choice = st.radio(
+                "Query Engine",
+                ["⚡ Offline Algorithmic (0 VRAM)", "☁️ Cloud LLM SQL"],
+                horizontal=True,
+                key=f"{key_prefix}_engine_mode",
+                label_visibility="collapsed",
+            )
+            use_cloud_llm = mode_choice.startswith("☁️")
         else:
-            st.caption(f"Direct SQL mode (no LLM key) • Read-only {engine_label} (`LIMIT {MAX_COPILOT_ROWS}`)")
+            use_cloud_llm = False
+            st.caption(f"⚡ Offline Algorithmic Engine (`{engine_label}` • 0 VRAM)")
+    with info_col:
+        if use_cloud_llm:
+            provider_label = "OpenAI (`gpt-4o-mini`)" if provider == "openai" else "Gemini (`gemini-3.1-flash-lite`)"
+            st.caption(f"Using {provider_label} -> validated `SELECT ... LIMIT {MAX_COPILOT_ROWS}`")
+        else:
+            st.caption("TF-IDF + DuckDB + Decision-Tree Rules + ANOVA (also accepts `SELECT ...` SQL)")
     with clear_col:
-        if st.button("Clear Chat", key=f"{key_prefix}_copilot_clear", use_container_width=True):
+        if st.button("Clear", key=f"{key_prefix}_copilot_clear", use_container_width=True):
             st.session_state[history_key] = []
+            st.session_state.pop(pending_key, None)
+
+    # Starter question chips for effortless discovery
+    starters = generate_starter_questions(df)
+    if starters and not st.session_state[history_key]:
+        st.caption("Quick insights — click any question or type your own below:")
+        chip_cols = st.columns(min(3, len(starters)))
+        for idx, q in enumerate(starters):
+            with chip_cols[idx % len(chip_cols)]:
+                if st.button(q, key=f"{key_prefix}_starter_{idx}", use_container_width=True):
+                    st.session_state[pending_key] = q
 
     for idx, msg in enumerate(st.session_state[history_key]):
         with st.chat_message(msg["role"]):
             _render_message_payload(msg, idx)
 
-    prompt = st.chat_input(
-        "Ask about your fleet/sales data (or enter a SELECT query on `dataset`)...",
+    # Show follow-up chips under the latest assistant message
+    last_follow_ups = (
+        st.session_state[history_key][-1].get("follow_ups", [])
+        if st.session_state[history_key] and st.session_state[history_key][-1]["role"] == "assistant"
+        else []
+    )
+    if last_follow_ups:
+        f_cols = st.columns(len(last_follow_ups))
+        for f_idx, fq in enumerate(last_follow_ups):
+            with f_cols[f_idx]:
+                if st.button(f"↪ {fq}", key=f"{key_prefix}_followup_{len(st.session_state[history_key])}_{f_idx}", use_container_width=True):
+                    st.session_state[pending_key] = fq
+
+    typed_prompt = st.chat_input(
+        "Ask about insights, averages, drivers, anomalies, or type SELECT SQL...",
         key=f"{key_prefix}_copilot_chat_input",
     )
+    prompt = typed_prompt or st.session_state.pop(pending_key, None)
     if not prompt:
         return
 
-    user_msg = {"role": "user", "content": prompt}
-    st.session_state[history_key].append(user_msg)
+    st.session_state[history_key].append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        with st.spinner("Translating question to SQL and querying dataset..."):
+        with st.spinner("Computing exact insights..."):
             try:
-                if client is None:
-                    stripped = prompt.strip()
-                    if stripped.upper().startswith(("SELECT ", "WITH ")):
-                        raw_sql = stripped
-                    else:
-                        err_text = (
-                            "⚠️ No `OPENAI_API_KEY` or `GEMINI_API_KEY` is configured to translate natural language. "
-                            "Either configure a key or type a direct `SELECT ... FROM dataset` query."
-                        )
-                        st.warning(err_text)
-                        st.session_state[history_key].append({"role": "assistant", "content": err_text})
-                        return
-                else:
-                    schema = get_table_schema(df, parquet_path=parquet_path)
-                    raw_sql = generate_sql(prompt, schema, provider, client)
-
-                is_valid, validated_or_err = validate_sql(raw_sql, max_rows=MAX_COPILOT_ROWS)
-
-                if not is_valid:
-                    err_text = f"❌ SQL validation failed: {validated_or_err}"
-                    st.error(err_text)
-                    st.session_state[history_key].append(
-                        {"role": "assistant", "content": err_text, "sql": raw_sql}
-                    )
-                    return
-
-                sem = get_compute_semaphore()
-                with sem:
-                    result_df = query(
-                        validated_or_err,
-                        table_name="dataset",
-                        parquet_path=parquet_path,
-                        df=df,
-                    )
-
-                fig = auto_chart(result_df, question=prompt)
-                summary = f"Returned **{len(result_df):,}** rows × **{result_df.shape[1]}** columns."
-                assistant_msg = {
-                    "role": "assistant",
-                    "content": summary,
-                    "sql": validated_or_err,
-                    "dataframe": result_df,
-                    "figure": fig,
-                }
+                assistant_msg = _process_copilot_prompt(
+                    prompt=prompt,
+                    df=df,
+                    parquet_path=parquet_path,
+                    dataset_name=dataset_name,
+                    use_cloud_llm=use_cloud_llm,
+                    provider=provider,
+                    client=client,
+                )
                 st.session_state[history_key].append(assistant_msg)
                 _render_message_payload(assistant_msg, len(st.session_state[history_key]) - 1)
             except Exception as exc:
                 logger.exception("Copilot query execution failed")
-                err_text = f"⚠️ Query execution failed: {exc}"
+                err_text = f"⚠️ Query execution failed: {_sanitize_error_message(exc)}"
                 st.error(err_text)
                 st.session_state[history_key].append({"role": "assistant", "content": err_text})

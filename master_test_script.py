@@ -788,7 +788,6 @@ EXPECTED_PAGES = [
     os.path.join("pages", "5_\U0001f6e0\ufe0f_Smart_Data_Fixer.py"),
     os.path.join("pages", "6_\U0001f517_Data_Blender.py"),
     os.path.join("pages", "7_\U0001f52e_Forecasting.py"),
-    os.path.join("pages", "8_\U0001f4ac_Data_Chat.py"),
 ]
 
 EXPECTED_UTILS = [

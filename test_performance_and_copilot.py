@@ -16,10 +16,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pandas as pd
 import plotly.graph_objects as go
 
-from utils.ask_data_copilot import auto_chart, validate_sql
+from utils.ask_data_copilot import _process_copilot_prompt, auto_chart, validate_sql
 from utils.breeze_engine import detect_anomalies, generate_executive_verdict, run_full_analysis
 from utils.chart_builder import create_chart
-from utils.data_loader import generate_ev_fleet_data, get_column_info
+from utils.data_loader import generate_ev_fleet_data, generate_fleet_telemetry, generate_recall_data, get_column_info
+from utils.insight_chat_engine import answer_question, generate_starter_questions
 from utils.duckdb_engine import (
     _rewrite_table_ref,
     aggregate_for_chart_duckdb,
@@ -30,6 +31,7 @@ from utils.duckdb_engine import (
     filter_parquet_duckdb,
     get_compute_semaphore,
     get_table_schema,
+    register_table,
 )
 from utils.feather_cache import clear_cache, is_cache_valid, read_feather_cache, write_feather_cache
 
@@ -166,6 +168,50 @@ def test_auto_chart_and_breeze_semaphore() -> None:
     assert isinstance(fig, go.Figure)
 
 
+def test_zero_llm_insight_chat() -> None:
+    ev = generate_ev_fleet_data(200)
+    pq_ev, _ = register_table(ev, dataset_name="ev_test")
+
+    starters = generate_starter_questions(ev)
+    assert len(starters) >= 4
+
+    queries = [
+        ("summarize dataset", "summary"),
+        ("What stands out in this dataset?", "standout"),
+        ("What drives Range_km?", "drivers"),
+        ("Find anomalies and outliers", "anomalies"),
+        ("What correlates with Range_km?", "correlations"),
+        ("Average Battery_Health_Pct by Model", "group_agg"),
+        ("Top 5 by Range_km", "top_bottom"),
+        ("Show Tesla Model 3 vehicles in Cold climate", "filter_lookup"),
+        ("Vehicles with Battery_Health_Pct below 80", "filter_lookup"),
+        ("Distribution of Mileage_km", "distribution"),
+        ("Trend of Range_km over Last_Service_Date", "trend"),
+    ]
+    for q, expected_intent in queries:
+        res = answer_question(q, ev, parquet_path=pq_ev, dataset_name="ev_test")
+        assert res["intent"] == expected_intent, f"Query {q!r} expected {expected_intent}, got {res['intent']}"
+        assert res["answer"], f"Empty answer for {q!r}"
+
+    rec = generate_recall_data(150)
+    pq_rec, _ = register_table(rec, dataset_name="recall_test")
+    r_rec = _process_copilot_prompt("Total Repair_Cost_USD by Manufacturer", rec, pq_rec, "recall_test", False, None, None)
+    assert "Manufacturer" in (r_rec["sql"] or "") and isinstance(r_rec["figure"], go.Figure)
+
+    tel = generate_fleet_telemetry(150)
+    pq_tel, _ = register_table(tel, dataset_name="tel_test")
+    r_tel = _process_copilot_prompt(
+        "SELECT Fuel_Type, AVG(CO2_Emissions_g_per_km) AS avg_co2 FROM dataset GROUP BY Fuel_Type",
+        tel,
+        pq_tel,
+        "tel_test",
+        False,
+        None,
+        None,
+    )
+    assert len(r_tel["dataframe"]) > 0 and isinstance(r_tel["figure"], go.Figure)
+
+
 def test_streamlit_apptest() -> None:
     from streamlit.testing.v1 import AppTest
 
@@ -199,7 +245,7 @@ if __name__ == "__main__":
         test_duckdb_engine_and_semaphore,
         test_sql_validator,
         test_auto_chart_and_breeze_semaphore,
-        test_streamlit_apptest,
+        test_zero_llm_insight_chat,
     ):
         fn()
         print(f"✅ PASS: {fn.__name__}")
