@@ -354,11 +354,13 @@ def auto_chart(result_df: pd.DataFrame, question: str = "") -> "go.Figure | None
 
 def _render_message_payload(msg: dict[str, Any], msg_idx: int) -> None:
     """Render a stored copilot message (SQL expander, DataFrame, and optional Plotly chart)."""
+    if not isinstance(msg, dict):
+        return
     if msg.get("content"):
-        st.markdown(msg["content"])
+        st.markdown(str(msg["content"]))
     if msg.get("sql"):
         with st.expander("Executed DuckDB SQL", expanded=False):
-            st.code(msg["sql"], language="sql")
+            st.code(str(msg["sql"]), language="sql")
     result_df = msg.get("dataframe")
     if isinstance(result_df, pd.DataFrame) and not result_df.empty:
         st.dataframe(result_df, use_container_width=True, height=min(360, 42 + 35 * min(len(result_df), 8)))

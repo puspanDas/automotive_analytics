@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -22,6 +23,7 @@ import tempfile
 import threading
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -309,6 +311,30 @@ def query(
     return pd.DataFrame()
 
 
+def _safe_sample_value(val: Any) -> Any:
+    """Convert any cell into a JSON-safe scalar without nullable masked fillna errors."""
+    if val is None or val is pd.NA:
+        return "NULL"
+    try:
+        is_missing = pd.isna(val)
+        if isinstance(is_missing, (bool, np.bool_)) and is_missing:
+            return "NULL"
+    except Exception:
+        pass
+    if isinstance(val, pd.Timestamp):
+        return str(val)
+    if hasattr(val, "item") and not isinstance(val, (bytes, bytearray)):
+        try:
+            val = val.item()
+        except Exception:
+            return str(val)
+    if isinstance(val, float) and not math.isfinite(val):
+        return str(val)
+    if isinstance(val, (str, int, float, bool)):
+        return val
+    return str(val)
+
+
 def get_table_schema(df: pd.DataFrame, parquet_path: str | None = None) -> dict[str, Any]:
     """Extract column names, data types, row count, and 3 sample rows for AI SQL generation."""
     columns = [str(c) for c in df.columns]
@@ -329,17 +355,18 @@ def get_table_schema(df: pd.DataFrame, parquet_path: str | None = None) -> dict[
             finally:
                 cur.close()
 
-    sample_df = df.head(3).copy()
-    for col in sample_df.columns:
-        if pd.api.types.is_datetime64_any_dtype(sample_df[col]):
-            sample_df[col] = sample_df[col].astype(str)
+    sample_df = df.head(3)
+    sample_rows = [
+        {str(col): _safe_sample_value(sample_df[col].iloc[row_idx]) for col in sample_df.columns}
+        for row_idx in range(len(sample_df))
+    ]
 
     return {
         "columns": columns,
         "dtypes": dtypes,
         "duckdb_types": duckdb_types or dtypes,
         "row_count": int(len(df)),
-        "sample_rows": sample_df.fillna("NULL").to_dict(orient="records"),
+        "sample_rows": sample_rows,
     }
 
 

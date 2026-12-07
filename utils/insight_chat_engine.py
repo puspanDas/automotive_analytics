@@ -377,12 +377,18 @@ def _mine_decision_tree_drivers(df: pd.DataFrame, target_col: str) -> tuple[list
         num_feats = [c for c in X.columns if pd.api.types.is_numeric_dtype(X[c]) and not pd.api.types.is_bool_dtype(X[c])]
         cat_feats = [c for c in X.columns if c not in num_feats and 2 <= X[c].nunique(dropna=True) <= 20]
 
-        X_num = X[num_feats].copy()
+        X_num = pd.DataFrame(index=X.index)
         for c in num_feats:
-            X_num[c] = X_num[c].fillna(X_num[c].median())
+            num_series = pd.to_numeric(X[c], errors="coerce").astype("float64")
+            med = num_series.median()
+            X_num[c] = num_series.fillna(0.0 if pd.isna(med) else float(med))
 
         if cat_feats:
-            X_cat = pd.get_dummies(X[cat_feats].fillna("Missing").astype(str), drop_first=False)
+            cat_frame = pd.DataFrame(
+                {c: X[c].astype(object).where(X[c].notna(), "Missing").astype(str) for c in cat_feats},
+                index=X.index,
+            )
+            X_cat = pd.get_dummies(cat_frame, drop_first=False)
             X_enc = pd.concat([X_num, X_cat], axis=1)
         else:
             X_enc = X_num

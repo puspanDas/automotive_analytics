@@ -212,6 +212,36 @@ def test_zero_llm_insight_chat() -> None:
     assert len(r_tel["dataframe"]) > 0 and isinstance(r_tel["figure"], go.Figure)
 
 
+def test_nullable_masked_dtypes() -> None:
+    """Ensure Pandas 3.x / Python 3.14 nullable masked dtypes never crash schema or insight chat."""
+    n = 40
+    masked_df = pd.DataFrame({
+        "int_masked": pd.Series(([10, 20, pd.NA, 40] * (n // 4)), dtype="Int64"),
+        "float_masked": pd.Series(([1.5, pd.NA, 3.5, 4.5] * (n // 4)), dtype="Float64"),
+        "bool_masked": pd.Series(([True, False, pd.NA, True] * (n // 4)), dtype="boolean"),
+        "cat_col": pd.Categorical((["EV", "Hybrid", None, "ICE"] * (n // 4))),
+        "arrow_str": pd.Series((["A", None, "B", "A"] * (n // 4)), dtype="string[pyarrow]"),
+        "dt_col": pd.to_datetime(["2025-01-01", None, "2025-01-03", "2025-01-04"] * (n // 4)),
+    })
+    schema = get_table_schema(masked_df)
+    assert schema["row_count"] == n
+    assert len(schema["sample_rows"]) == 3
+    assert schema["sample_rows"][1]["arrow_str"] == "NULL"
+    assert schema["sample_rows"][2]["int_masked"] == "NULL"
+    assert schema["sample_rows"][2]["bool_masked"] == "NULL"
+    assert schema["sample_rows"][1]["dt_col"] == "NULL"
+
+    pq_masked, _ = register_table(masked_df, dataset_name="masked_test")
+    res_drivers = answer_question(
+        "What drives float_masked?",
+        masked_df,
+        parquet_path=pq_masked,
+        dataset_name="masked_test",
+    )
+    assert res_drivers["intent"] == "drivers"
+    assert res_drivers["answer"]
+
+
 def test_streamlit_apptest() -> None:
     from streamlit.testing.v1 import AppTest
 
@@ -246,6 +276,7 @@ if __name__ == "__main__":
         test_sql_validator,
         test_auto_chart_and_breeze_semaphore,
         test_zero_llm_insight_chat,
+        test_nullable_masked_dtypes,
     ):
         fn()
         print(f"✅ PASS: {fn.__name__}")
